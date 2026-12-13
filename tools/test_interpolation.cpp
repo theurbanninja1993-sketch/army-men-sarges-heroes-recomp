@@ -20,6 +20,24 @@ int main() {
     std::vector<StripPair> pairs;
     BlendStats stats;
     Frame result;
+    // A large bucket searches by screen position. Two equidistant old faces
+    // on opposite sides must still resolve to the first submitted face.
+    {
+        Frame a, b;
+        auto triangle = [](Frame &f, float x) {
+            Polygon p{};
+            p.first = static_cast<std::uint32_t>(f.vertices.size());
+            p.count = 3;
+            f.vertices.insert(f.vertices.end(), {{x,0,1}, {x+4,0,1}, {x,4,1}});
+            f.lists[0].push_back(p);
+        };
+        triangle(a, 101);
+        triangle(a, 99);
+        for (int i = 0; i < 40; ++i) triangle(a, 200.f + i);
+        triangle(b, 100);
+        assert(blend_frames(a, b, options, pairs, result, stats));
+        assert(pairs.size() == 1 && pairs.front().a == 0);
+    }
     // A newly visible triangle must follow its neighbour's duplicated corners.
     auto newer = scene(), older = newer;
     older.lists[0].erase(older.lists[0].begin());

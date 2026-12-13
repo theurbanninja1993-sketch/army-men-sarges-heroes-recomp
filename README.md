@@ -14,10 +14,10 @@ has not yet been validated separately.
 
 The PAL previews add the verified European **T9708D V1.001** disc.
 
-- **Windows: [v0.1.8-pal-preview.2](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/tag/v0.1.8-pal-preview.2)** includes the Windows performance update for both USA and PAL.
+- **Windows: [v0.1.8-pal-preview.3](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/tag/v0.1.8-pal-preview.3)** includes the Windows performance update for both USA and PAL.
 - **Linux: [v0.1.8-pal-preview.1](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/tag/v0.1.8-pal-preview.1)** remains the Linux PAL preview.
 
-Download the Windows ZIP from preview 2 directly when testing that prerelease.
+Download the Windows ZIP from preview 3 directly when testing that prerelease.
 Use the same executable and Load Game screen; the launcher detects your disc automatically.
 The preview always loads **English at 60 Hz**. The original startup language/video choices
 are overridden: other languages and 50 Hz are not implemented and previously crashed.
@@ -36,7 +36,7 @@ respected.
 
 ### Windows performance preview
 
-The **v0.1.8-pal-preview.2** Windows prerelease includes the tested performance fix and PAL English/60 Hz support.
+The **v0.1.8-pal-preview.3** Windows prerelease speeds up polygon matching during frame interpolation. On a scripted Spy Blue run at 4× under Wine, frames over 33 ms fell from 129 to 3 with the frame-rate setting at 120. Native Windows feedback is welcome. The reported ultrawide portrait flicker remains open.
 Extract the complete ZIP and run `army-men-sarges-heroes-recomp.exe`, then select your PAL
 disc normally. Keep `armymensh_pal_controls.exe`, `SDL3.dll`, the configuration files and
 `frontend` folder together. Both USA and PAL are included; PAL uses a separate default memory

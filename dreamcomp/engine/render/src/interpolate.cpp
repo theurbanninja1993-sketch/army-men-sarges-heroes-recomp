@@ -81,6 +81,18 @@ MatchStats match_spatial(const Frame &older, const Frame &newer, std::vector<Str
         };
         for (std::uint32_t i = 0; i < A.size(); ++i)
             buckets[key(A[i])].push_back(i);
+        // Search large material buckets outward from the new vertex on the x axis.
+        // Squared x distance alone bounds the full nonnegative matching cost.
+        constexpr std::size_t indexed_size = 32;
+        auto x_of = [&](std::uint32_t i) { return older.vertices[A[i].first].x; };
+        for (auto &[material, indices] : buckets) {
+            if (indices.size() < indexed_size) continue;
+            // A nonfinite first x cannot produce a finite matching cost.
+            std::erase_if(indices, [&](auto i) { return !std::isfinite(x_of(i)); });
+            if (indices.size() >= indexed_size)
+                std::sort(indices.begin(), indices.end(),
+                          [&](auto i, auto j) { return x_of(i) < x_of(j); });
+        }
         struct Candidate {
             float cost;
             std::uint32_t a, b;
@@ -92,18 +104,18 @@ MatchStats match_spatial(const Frame &older, const Frame &newer, std::vector<Str
                 continue;
             float best = INFINITY;
             std::uint32_t chosen = 0;
-            for (auto i : found->second) {
+            auto consider = [&](std::uint32_t i) {
                 const auto &first_a = older.vertices[A[i].first];
                 const auto &first_b = newer.vertices[B[j].first];
                 const float first_scale = std::max(std::abs(first_a.z), std::abs(first_b.z));
                 const float relative_z = first_scale > 0 ? (first_b.z - first_a.z) / first_scale : 0;
                 if (std::abs(relative_z) > .1f)
-                    continue;
+                    return;
                 const float first_dx = first_b.x - first_a.x, first_dy = first_b.y - first_a.y;
-                if (first_dx * first_dx + first_dy * first_dy + 320.f * 320.f * relative_z * relative_z >= best)
-                    continue;
+                if (first_dx * first_dx + first_dy * first_dy + 320.f * 320.f * relative_z * relative_z > best)
+                    return;
                 if (!same(older, A[i], newer, B[j]))
-                    continue;
+                    return;
                 float cost = 0;
                 bool ok = true;
                 for (std::uint32_t k = 0; k < B[j].count; ++k) {
@@ -118,9 +130,29 @@ MatchStats match_spatial(const Frame &older, const Frame &newer, std::vector<Str
                     }
                     cost += dx * dx + dy * dy + 320.f * 320.f * dz * dz;
                 }
-                if (ok && cost < best) {
+                if (ok && (cost < best || (cost == best && i < chosen))) {
                     best = cost;
                     chosen = i;
+                }
+            };
+            const auto &indices = found->second;
+            const float x = newer.vertices[B[j].first].x;
+            if (!std::isfinite(x)) continue;
+            if (indices.size() < indexed_size) {
+                for (auto i : indices) consider(i);
+            } else {
+                auto right = std::lower_bound(indices.begin(), indices.end(), x,
+                    [&](auto i, float value) { return x_of(i) < value; });
+                auto left = right;
+                while (left != indices.begin() || right != indices.end()) {
+                    const float dl = left == indices.begin() ? INFINITY : x - x_of(left[-1]);
+                    const float dr = right == indices.end() ? INFINITY : x_of(*right) - x;
+                    const float distance = std::min(dl, dr);
+                    if (distance * distance > best) break;
+                    if (left != indices.begin() && (right == indices.end() || dl <= dr))
+                        consider(*--left);
+                    else
+                        consider(*right++);
                 }
             }
             if (std::isfinite(best))
