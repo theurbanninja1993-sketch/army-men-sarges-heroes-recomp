@@ -57,6 +57,27 @@ finish the log and Share log before starting another game.
   interval in each sample. Audio underruns and dropped samples are deltas.
   The log stays on the device until shared or copied over USB.
 
+## Build 12 frame optimizations
+
+General → Frame optimizations defaults to On. Return to Play and start a new
+session after changing it. Leave Batch geometry and Async presentation on.
+Switch just Frame optimizations off to compare with Build 11 at the same scale.
+
+- With interpolation and framebuffer write-back off, alternate between two
+  render targets up to 4,194,304 pixels each. Larger sizes and failed spare
+  allocations fall back to one. Direct frames allocate CPU readback storage
+  only if requested. The log counts draws to the second target.
+- Leave an unchanged rendered image on screen for up to two extra ticks.
+  New draws, CPU video, overlays, the FPS counter and captures still present.
+  Input, audio and game timing continue on each tick.
+- Use four explicit samples for a 2×2 downsampling footprint, keeping the same
+  positions, order and weights. Other footprints keep the general filter.
+- On the timer fallback, wake up to 120 µs early to finish at the deadline.
+
+Compare the 3× USA opening through the objectives and a minute of movement.
+Check tick rate, worst intervals, fence waits, audio and responsiveness. An
+earlier return from a render may shift the wait to the display queue.
+
 ## Build 11 presentation test
 
 General → Async presentation defaults to On. Apply and return to Play, then

@@ -426,6 +426,7 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
         push.taps[0] = static_cast<float>(width_) / drawn_w;
     if (drawn_h > 0.0f)
         push.taps[1] = static_cast<float>(height_) / drawn_h;
+    push.mode[1] = fast_filter && !overlay_layer ? 1.0f : 0.0f;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);

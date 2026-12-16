@@ -356,7 +356,36 @@ struct Live {
     Pacing pacing;
 #ifdef DREAM_IOS_PANEL
     army::ios::Performance performance;
+    bool frame_opts = false, spare_ready = false, dual = false, second = false;
+    unsigned repeat_budget = 0;
+    std::uint64_t reused = 0, secondary_draws = 0;
+
+    // At 60 Hz the interpolation slot is free. It owns a separate fence, command
+    // buffer, colour/depth pair and descriptor, so the next draw can start early.
+    void configure_secondary(std::uint32_t w, std::uint32_t h) {
+        if (!spare_ready || std::uint64_t(w) * h > 4u * 1024 * 1024)
+            return;
+        dual = interp_off.create(window.context(), w, h);
+        if (!dual) {
+            std::fprintf(stderr, "iOS: using one target: %s\n", interp_off.error().c_str());
+            interp_off.destroy();
+        }
+    }
 #endif
+
+    dream::render::vk::Offscreen& current_target() {
+#ifdef DREAM_IOS_PANEL
+        if (second) return interp_off;
+#endif
+        return offscreen;
+    }
+
+    dream::render::vk::Presenter& current_presenter() {
+#ifdef DREAM_IOS_PANEL
+        if (second) return interp_presenter;
+#endif
+        return presenter;
+    }
 
     // `scale` multiplies the resolution the geometry is drawn at. The frame is resampled back to
     // the guest's own framebuffer on the way into video memory, so a higher setting sharpens the
@@ -388,6 +417,13 @@ struct Live {
         if (w == offscreen.width() && h == offscreen.height())
             return;
         vkDeviceWaitIdle(window.context().device());
+        presenter.forget_view();
+        interp_presenter.forget_view();
+#ifdef DREAM_IOS_PANEL
+        if (dual) interp_off.destroy();
+        second = dual = false;
+        repeat_budget = 0;
+#endif
         const bool readback = offscreen.readback;
         offscreen.destroy();
         offscreen.readback = readback;
@@ -403,6 +439,9 @@ struct Live {
             interp_current = false;
             have_prev = false;
         }
+#ifdef DREAM_IOS_PANEL
+        configure_secondary(w, h);
+#endif
         await_render = true;
         std::printf("window: render target now %ux%u (aspect %.3f)\n", w, h,
                     static_cast<double>(render_aspect_));
@@ -460,6 +499,20 @@ struct Live {
             error = interp_presenter.error();
             return false;
         }
+#ifdef DREAM_IOS_PANEL
+        const char* opt = std::getenv("DREAM_IOS_FRAME_OPTS");
+        frame_opts = !opt || *opt != '0';
+        presenter.fast_filter = interp_presenter.fast_filter = frame_opts;
+        if (frame_opts && !interpolate && !writeback && !offscreen.readback) {
+            spare_ready = interp_presenter.create(window.context(), window.render_pass());
+            if (!spare_ready)
+                std::fprintf(stderr, "iOS: spare presenter unavailable: %s\n",
+                             interp_presenter.error().c_str());
+            configure_secondary(w, h);
+        }
+        std::printf("iOS: frame optimizations %s, render targets %u\n",
+                    frame_opts ? "on" : "off", dual ? 2u : 1u);
+#endif
         counter_presenter.overlay_layer = true;
         if (!counter_presenter.create(window.context(), window.render_pass())) {
             error = counter_presenter.error();
@@ -520,6 +573,19 @@ struct Live {
         // Palette memory is re-read every render but only invalidates the cache when it has
         // actually changed, which is rare; dropping it every frame would decode every texture
         // every frame.
+#ifdef DREAM_IOS_PANEL
+        repeat_budget = 0;
+        const bool use_second = dual && !second;
+        auto& target = use_second ? interp_off : offscreen;
+        // Wait before the cache can evict textures used two draws ago. The LRU
+        // already protects the immediately preceding draw on the other target.
+        if (dual && !target.wait()) {
+            std::fprintf(stderr, "render: %s\n", target.error().c_str());
+            return;
+        }
+#else
+        auto& target = offscreen;
+#endif
         renderer.textures().begin_frame();  // LRU eviction between renders (dreamcomp)
         // Textures the guest has overwritten since the last render are decoded again (dreamcomp;
         // Flycast write-protects texture pages for the same reason). DREAM_NO_VRAM_INVALIDATE=1
@@ -559,16 +625,18 @@ struct Live {
             prev_frame = frame;
             have_prev = true;
         }
-        await_render = false;
         renderer.set_text_control(pvr_.reg(0x0E4));
-        if (!offscreen.render(renderer, frame, geometry)) {
+        if (!target.render(renderer, frame, geometry)) {
             if (!reported_error) {
                 reported_error = true;
-                std::fprintf(stderr, "render: %s\n", offscreen.error().c_str());
+                std::fprintf(stderr, "render: %s\n", target.error().c_str());
             }
             return;
         }
+        await_render = false;
 #ifdef DREAM_IOS_PANEL
+        second = use_second;
+        if (second) ++secondary_draws;
         performance.draw(frame.vertices.size(), frame.polygon_count(), renderer.strip_draw_calls);
 #endif
         write_back();
@@ -637,6 +705,10 @@ struct Live {
     // Vertical blank: show what the video hardware would be scanning out, and read the keyboard.
     // Returns false when the user has closed the window.
     bool present(std::uint64_t frame, std::uint64_t guest_cycles) {
+#ifdef DREAM_IOS_PANEL
+        const unsigned remaining = repeat_budget;
+        repeat_budget = 0;  // Every early exit invalidates the previous presentation.
+#endif
         guest_frame = frame;
         if (!input_polled)
             poll_input();
@@ -681,6 +753,20 @@ struct Live {
         const bool overlay_up = overlay_open();
         // An open overlay owns the keyboard and pads; the game keeps running with them released.
         window.set_game_input_blocked(overlay_up);
+#ifdef DREAM_IOS_PANEL
+        // Only skip a successful direct presentation that no new render replaced.
+        // CPU video may change in VRAM on every tick, even at the same address.
+        using Control = dream::render::vk::Control;
+        const bool reusable = frame_opts && renderer_frame && !offscreen.readback &&
+            !interpolate && !overlay_up && !menu.is_open() && !show_fps &&
+            screenshot_at.empty() && !capture_at && !window.pressed(Control::ToggleFps) &&
+            !window.pressed(Control::Screenshot) && !window.pressed(Control::Capture);
+        if (remaining && reusable) {
+            repeat_budget = remaining - 1;
+            ++reused;
+            return true;
+        }
+#endif
         if (interpolate && interp_ready && from_renderer && !offscreen.readback &&
             !menu.is_open() && !overlay_up) {
             interp_ready = false;
@@ -750,7 +836,7 @@ struct Live {
         const bool direct =
             from_renderer && !offscreen.readback && !menu.is_open() && !cpu_overlay;
         const std::uint32_t* source =
-            direct ? nullptr : (from_renderer ? offscreen.pixels() : pixels.data());
+            direct ? nullptr : (from_renderer ? current_target().pixels() : pixels.data());
         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
         // picture. Deliberately not into the buffers screenshot() and capture() read: F12 and F11
         // are meant to produce the game's own pixels, which is what makes one comparable with
@@ -810,8 +896,8 @@ struct Live {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         if (direct)
-            presenter.draw_view(cmd, offscreen.sampled_view(), offscreen.width(), offscreen.height(),
-                                window.extent());
+            current_presenter().draw_view(cmd, current_target().sampled_view(), offscreen.width(),
+                                          offscreen.height(), window.extent());
         else
             presenter.draw(cmd, window.extent());
         if (gpu_counter) counter_presenter.draw(cmd, window.extent());
@@ -820,6 +906,10 @@ struct Live {
         vkCmdEndRenderPass(cmd);
         if (!window.end_frame(image))
             window.recreate_swapchain();
+#ifdef DREAM_IOS_PANEL
+        else if (reusable)
+            repeat_budget = 2;
+#endif
         last_present = std::chrono::steady_clock::now();
         ++presented;
         if (window.pressed(dream::render::vk::Control::ToggleFps)) {
@@ -1129,7 +1219,7 @@ struct Live {
         if (!f)
             return;
         std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
-        const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
+        const std::uint32_t* src = from_renderer ? current_target().pixels() : pixels.data();
         const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t p = src[i];
@@ -2747,6 +2837,7 @@ int main(int argc, char** argv) {
             };
             if (ext_paused()) {
 #ifdef DREAM_IOS_PANEL
+                live->repeat_budget = 0;
                 live->performance.boundary();
                 live->pacing.last = {};  // Omit the time spent in Settings.
 #endif
@@ -2868,14 +2959,25 @@ int main(int argc, char** argv) {
                 else
                     due += step;
                 if (due > now) {
-                    pacing_sleep_until(due);
+#ifdef DREAM_IOS_PANEL
+                    if (live->frame_opts) {
+                        // Bound the active tail to 0.12 ms per tick. Keep the absolute
+                        // deadline so repeated frames cannot speed up the guest clock.
+                        const auto wake = due - std::chrono::microseconds(120);
+                        if (wake > now) pacing_sleep_until(wake);
+                        while (std::chrono::steady_clock::now() < due)
+                            std::atomic_signal_fence(std::memory_order_acq_rel);
+                    } else
+#endif
+                        pacing_sleep_until(due);
                     live->pacing.slept(due);
                 }
             }
             read_pads();
             live->pacing.vblank(sys.spg.frames(), live->renderer.textures().decoded,
                                 live->renderer.pipelines, g_render_ns,
-                                live->renderer.textures().decode_ns, live->offscreen.fence_wait_ns,
+                                live->renderer.textures().decode_ns,
+                                live->offscreen.fence_wait_ns + live->interp_off.fence_wait_ns,
                                 live->window.fence_wait_ns);
 #ifdef DREAM_IOS_PANEL
             live->performance.sample(sys.spg.frames(), live->scale_,
@@ -3361,6 +3463,11 @@ int main(int argc, char** argv) {
                                       : 0.0,
                 static_cast<unsigned long long>(live->interp_jumped),
                 live->interp_rendered ? live->interp_ms / static_cast<double>(live->rendered) : 0.0);
+#ifdef DREAM_IOS_PANEL
+        std::printf("iOS: secondary draws %llu, reused presentations %llu\n",
+                    static_cast<unsigned long long>(live->secondary_draws),
+                    static_cast<unsigned long long>(live->reused));
+#endif
         live->pacing.report();
         live->sync.report();
         std::printf("textures: %u decoded in %.1f ms, uploads recorded in %.1f ms, %llu dropped "

@@ -42,6 +42,9 @@ inline PresentOptions& present_options() {
 
 class Presenter {
 public:
+    // After idle and before replacing a source, its view handle can be recycled.
+    void forget_view() noexcept { ext_view_ = VK_NULL_HANDLE; }
+    bool fast_filter = false;
     Presenter() = default;
     ~Presenter();
     Presenter(const Presenter&) = delete;

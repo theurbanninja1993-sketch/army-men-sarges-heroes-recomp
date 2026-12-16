@@ -48,6 +48,15 @@ void main() {
     // Taps are spread one source texel apart and centred on the output pixel, so the footprint is
     // the region that pixel actually covers rather than something offset to one side of it.
     const vec2 first = v_uv - 0.5 * (vec2(n) - 1.0) * push.texel;
+    // Same samples and addition order as the loop, with constant offsets for Metal.
+    if (push.mode.y > 0.5 && n.x == 2 && n.y == 2) {
+        vec4 taps = texture(image, first);
+        taps += texture(image, first + vec2(push.texel.x, 0.0));
+        taps += texture(image, first + vec2(0.0, push.texel.y));
+        taps += texture(image, first + push.texel);
+        colour = vec4(taps.rgb * 0.25, 1.0);
+        return;
+    }
     vec4 sum = vec4(0.0);
     for (int y = 0; y < n.y; ++y)
         for (int x = 0; x < n.x; ++x)
