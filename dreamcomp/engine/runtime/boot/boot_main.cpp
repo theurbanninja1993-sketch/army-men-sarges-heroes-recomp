@@ -57,6 +57,7 @@
 
 #ifdef DREAM_IOS_PANEL
 #include "mobile_input.h"
+#include "Performance.h"
 #endif
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
@@ -353,6 +354,9 @@ struct Pacing {
 struct Live {
     Live(dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) : memory_(memory), pvr_(pvr) {}
     Pacing pacing;
+#ifdef DREAM_IOS_PANEL
+    army::ios::Performance performance;
+#endif
 
     // `scale` multiplies the resolution the geometry is drawn at. The frame is resampled back to
     // the guest's own framebuffer on the way into video memory, so a higher setting sharpens the
@@ -505,6 +509,9 @@ struct Live {
             ++backgrounds;
         for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
         const dream::render::Frame& frame = decoder.frame();
+#ifdef DREAM_IOS_PANEL
+        performance.draw(frame.vertices.size(), frame.polygon_count());
+#endif
         // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
         geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
         geometry.shadow_scale = static_cast<float>(pvr_.reg(0x074) & 0xFFu) / 256.0f;
@@ -2736,6 +2743,10 @@ int main(int argc, char** argv) {
                 return false;
             };
             if (ext_paused()) {
+#ifdef DREAM_IOS_PANEL
+                live->performance.boundary();
+                live->pacing.last = {};  // Omit the time spent in Settings.
+#endif
                 std::printf("paused by an extension at frame %llu\n",
                             static_cast<unsigned long long>(sys.spg.frames()));
                 while (ext_paused()) {
@@ -2863,6 +2874,11 @@ int main(int argc, char** argv) {
                                 live->renderer.pipelines, g_render_ns,
                                 live->renderer.textures().decode_ns, live->offscreen.fence_wait_ns,
                                 live->window.fence_wait_ns);
+#ifdef DREAM_IOS_PANEL
+            live->performance.sample(sys.spg.frames(), live->scale_,
+                                     sys.memory.read32(army::layout::mission_phase),
+                                     live->decoded_frames, live->pacing);
+#endif
         };
     }
 #endif
@@ -2883,6 +2899,9 @@ int main(int argc, char** argv) {
     // headless run is usually being measured, where a device consuming at its own rate would pace
     // the guest rather than the other way round.
     dream::audio::Sink sink;
+#ifdef DREAM_IOS_PANEL
+    if (live) live->performance.audio = &sink;
+#endif
     const bool want_audio = !no_audio && (audio || window_mode);
     if (want_audio) {
         if (sink.open())
@@ -3224,6 +3243,9 @@ int main(int argc, char** argv) {
     } else
 #endif
         run_title();
+#ifdef DREAM_IOS_PANEL
+    if (live) live->performance.boundary();
+#endif
     for (auto* e : dream::host::extensions()) e->on_stop(sys, stop);
     const double host_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -3834,7 +3856,7 @@ void host_profiler_start(const std::string&, unsigned) {
     std::printf("profile: --profile is only implemented on Windows so far\n");
 }
 std::uint64_t thread_cpu_ns() {
-#if defined(__linux__)
+#if defined(__linux__) || defined(DREAM_IOS_PANEL)
     timespec t{};
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
         return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000 + t.tv_nsec;

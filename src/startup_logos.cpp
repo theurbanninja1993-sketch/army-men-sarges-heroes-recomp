@@ -1,6 +1,9 @@
 // Let the native movie loop stop and clean up a developer logo on confirm/Start.
 #include "dreamcomp/hook.h"
 #include "game_layout.h"
+#ifdef DREAM_IOS_PANEL
+#include "Performance.h"
+#endif
 
 #include <cstdio>
 
@@ -13,6 +16,9 @@ DC_HOOK_ENTRY(logo_status) {
     const auto filename = m.read32(movie + 12);
     if (!((id == 1 && filename == army::layout::midway_filename) ||
           (id == 2 && filename == army::layout::saffire_filename))) return false;
+#ifdef DREAM_IOS_PANEL
+    army::ios::logo_poll = id;
+#endif
     // The native input reader stores newly pressed, active-high buttons at +8.
     // Use an edge so holding a button cannot skip the following logo/title.
     constexpr std::uint32_t confirm_or_start = 0x04u | 0x08u;

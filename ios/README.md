@@ -35,6 +35,24 @@ Settings are shared. The USA card (vmu_a1.bin), European card (vmu_pal_a1.bin)
 and latest last-run.txt are accessible in Files under On My iPad → Sarge’s
 Heroes. Share log exports that log. Back up the cards before uninstalling.
 
+## Measuring slowdowns
+
+The diagnostic build writes an `iOS perf` line in last-run.txt every 120 guest
+ticks, including the current scale and mission phase. Phase and scale changes
+end the previous interval. Settings pauses are excluded. Compare the same
+scene at 1× and 3× with the same frame rate and timing. Use Exit game to
+finish the log and Share log before starting another game.
+
+- `guest_hz` counts guest ticks per second. Full speed is about 59.94 even
+  when a scene draws only 30 new frames per second. `logo_ticks` counts
+  ticks with developer video playback polls.
+- `cpu_ms` measures the game thread per tick. A negative value means unavailable.
+  `render_ms` and `present_ms` include time spent waiting. The fence waits
+  and texture decoding overlap those times and cannot be added to them.
+- `over25` and `over33` count slow ticks. `worst_tick` identifies the worst
+  interval in each sample. Audio underruns and dropped samples are deltas.
+  The log stays on the device until shared or copied over USB.
+
 ## Hosted Mac
 
 The workflow on the ios-build-check branch builds the engine, UIKit launcher
