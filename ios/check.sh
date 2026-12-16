@@ -57,7 +57,11 @@ xcrun nm -gU "$engine" > engine.exports
 grep -E ' T _army_ios_run$' engine.exports
 grep -E ' T _vkGetInstanceProcAddr$' engine.exports
 grep -F '__ZN5dream3sh418register_functions' engine.exports
-if grep -q '__ZN5dream3gen' engine.exports; then
+# The handwritten DREAMCOMP_HOOK macros live in dream::gen too. Permit
+# only those six public hooks and reject every other generated symbol.
+grep '__ZN5dream3gen' engine.exports > engine.hooks
+test "$(wc -l < engine.hooks)" -eq 6
+if grep -Ev '__ZN5dream3gen[0-9]+dream_hook_(entry|exit)_[a-z_]+ERNS_3sh43CtxERNS_6MemoryE$' engine.hooks; then
   echo 'Unexpected translated unit in the generic runtime' >&2
   exit 1
 fi
