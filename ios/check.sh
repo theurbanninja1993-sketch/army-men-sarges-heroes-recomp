@@ -8,6 +8,8 @@ echo "Building in $work"
 xcodebuild -version
 xcrun --sdk iphoneos --show-sdk-version
 glslc --version
+xcrun --sdk macosx clang++ -std=c++20 "$here/test_display.cpp" -o test-display
+./test-display
 
 fetch() {
   curl -fLsS --retry 3 "$1" -o "$2"

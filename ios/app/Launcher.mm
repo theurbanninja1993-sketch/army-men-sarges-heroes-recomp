@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <GameController/GameController.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "Display.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "dream/runtime/gdrom/disc.h"
@@ -154,11 +155,15 @@ static NSString *checkDisc(NSString *path) {
 }
 @end
 
-static int runGame() {
+static int runGame(int width, int height) {
+    const std::string aspect = army::ios::launchAspect(width, height);
+    fprintf(stderr, "iOS: launcher surface %dx%d, requested aspect %s\n",
+            width, height, aspect.c_str());
     std::string docs = documents().fileSystemRepresentation;
     std::string data = support().fileSystemRepresentation;
     std::vector<std::string> args = {NSBundle.mainBundle.executablePath.fileSystemRepresentation,
-        "--no-launcher", "--window", "--fullscreen", "--config", config().fileSystemRepresentation,
+        "--no-launcher", "--window", "--fullscreen", "--aspect", aspect,
+        "--config", config().fileSystemRepresentation,
         "--disc", imagePath().fileSystemRepresentation, "--vmu", docs + "/vmu_a1.bin",
         "--settings", data + "/settings.ini"};
     if (![[NSFileManager defaultManager] fileExistsAtPath:[support() stringByAppendingPathComponent:@"settings.ini"]])
@@ -204,10 +209,18 @@ static int SDLCALL launch(int, char **) {
                     SDL_Delay(10);
                 }
             }
+            // Capture the actual display before destroying the launcher's window.
+            // This fullscreen build does not use the desktop overlay's resize callbacks.
+            int width = 0, height = 0;
+            if (!SDL_GetWindowSizeInPixels(window, &width, &height) || width <= 0 || height <= 0) {
+                const CGRect bounds = native.screen.nativeBounds;
+                width = static_cast<int>(bounds.size.width);
+                height = static_cast<int>(bounds.size.height);
+            }
             [menu.panel removeFromSuperview];
             SDL_DestroyWindow(window);
             SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-            int result = runGame();
+            int result = runGame(width, height);
             error = result ? @"Game stopped. See last-run.txt in Files." : nil;
         }
     }

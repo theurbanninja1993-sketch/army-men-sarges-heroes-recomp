@@ -18,7 +18,7 @@ def plist(folder, name, framework=False):
                   CFBundleIdentifier=IDENTIFIER + (".engine" if framework else ""),
                   CFBundleName=name, CFBundleInfoDictionaryVersion="6.0",
                   CFBundlePackageType="FMWK" if framework else "APPL",
-                  CFBundleShortVersionString=VERSION, CFBundleVersion="1",
+                  CFBundleShortVersionString=VERSION, CFBundleVersion="2",
                   CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="16.0",
                   UIDeviceFamily=[1, 2], DTPlatformName="iphoneos")
     if not framework:
