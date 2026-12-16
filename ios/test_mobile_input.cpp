@@ -22,6 +22,28 @@ int main() {
         assert(!pad.poll().active);
     }
     constexpr unsigned lt = 1 << 9, rt = 1 << 10, rb = 1 << 11, up = 1 << 5;
+    // A finger cannot reliably stay on precisely X=0 when walking.
+    for (float y : {-1.f, 1.f}) for (float x : {-.045f, .045f, .38f, -.38f}) {
+        pad.update(0, x, y, .35f, -.20f);
+        const auto walk = pad.poll();
+        auto mapped = army_modern_controls(walk.pad);
+        assert(!walk.pad.right_bumper && value(mapped, C::RightTrigger) == 0);
+        assert(value(mapped, y < 0 ? C::StickUp : C::StickDown) == 1);
+        assert(value(mapped, C::StickLeft) == 0 && value(mapped, C::StickRight) == 0);
+        assert(walk.rx == .35f && walk.ry == -.20f);
+    }
+    for (float sign : {-1.f, 1.f}) {
+        pad.update(0, .7f*sign, .68f, 0, 0);
+        assert(!pad.poll().pad.right_bumper);
+        pad.update(0, .95f*sign, .2f, 0, 0);
+        assert(pad.poll().pad.right_bumper);
+        pad.update(0, .7f*sign, .68f, 0, 0);
+        assert(pad.poll().pad.right_bumper);
+        pad.update(0, .4f*sign, .9f, 0, 0);
+        assert(!pad.poll().pad.right_bumper);
+    }
+    pad.update(0, .15f, 0, 0, 0);
+    assert(!pad.poll().pad.right_bumper);
     pad.update(rt, -.65f, .25f, .375f, -.125f);
     auto sample = pad.poll();
     assert(sample.rx == .375f && sample.ry == -.125f);

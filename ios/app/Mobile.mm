@@ -8,6 +8,9 @@
 
 namespace dreamcomp { void apply_mobile_settings(); }
 using namespace army::mobile;
+// The iOS event loop owns UIKit. The guest polls a separate event queue, even
+// when paused. Only send work back for panel actions, never for analog motion.
+static std::atomic<bool> panelAction{false};
 using Prefs = NSMutableDictionary<NSString *,NSString *>;
 static UIColor *accent() { return [UIColor colorWithRed:.78 green:.92 blue:.50 alpha:1]; }
 static UIColor *surface() { return [UIColor colorWithRed:.105 green:.158 blue:.133 alpha:1]; }
@@ -297,7 +300,7 @@ static UIStackView *bar(NSArray<UIView *> *items) {
     _panel.hidden = NO;
 }
 - (void)exitGame {
-    if (_exit) { _quitting = YES; return; }
+    if (_exit) { _quitting = YES; panelAction = true; return; }
     _exit = YES;
     _panel.hidden = YES;
     UIView *card = [UIView new];
@@ -316,6 +319,8 @@ static UIStackView *bar(NSArray<UIView *> *items) {
     [card addSubview:title]; [card addSubview:detail]; [card addSubview:buttons]; [self addSubview:card];
 }
 - (void)cancel {
+    if (_quitting) return;
+    _applying = NO;
     if (_exit) { _exit=NO; [[self viewWithTag:200] removeFromSuperview]; _panel.hidden=NO; return; }
     if (_editor) { [self discardLayout]; return; }
     [_panel removeFromSuperview]; _panel=nil;
@@ -326,7 +331,7 @@ static UIStackView *bar(NSArray<UIView *> *items) {
 }
 - (void)apply {
     if (_editor) { [self doneLayout]; return; }
-    if (!_exit) _applying=YES;
+    if (!_exit) { _applying=YES; panelAction=true; }
 }
 - (void)tick {
     if (_quitting) {
@@ -390,6 +395,17 @@ static UIStackView *bar(NSArray<UIView *> *items) {
 @end
 
 namespace {
+// SDL runs these callbacks while the main thread pumps the game window. A
+// synchronous call keeps event references valid and the guest parked until
+// settings and the UIKit hierarchy agree. SDL calls directly in single-thread mode.
+template<class F> void panelOnMain(F fn) {
+    if (!SDL_RunOnMainThread([](void *context) {
+        @autoreleasepool { (*static_cast<F *>(context))(); }
+    }, &fn, true)) {
+        std::fprintf(stderr,"iOS: main-thread panel callback failed: %s\n",SDL_GetError());
+    }
+}
+
 struct MobilePanel final : dream::host::Extension {
     __strong ArmyOverlay *view = nil;
     const char* name() const override { return "iOS controls and settings"; }
@@ -419,25 +435,36 @@ struct MobilePanel final : dream::host::Extension {
     }
     void on_start(dream::System&) override {
         paused = false;
+        panelAction = false;
         touch.reset();
         current = {};
         attach();
     }
     void on_vblank(dream::System&) override {
-        if (!view) attach();
+        if (!view) panelOnMain([this] { attach(); });
     }
     bool on_event(const void *raw) override {
-        @autoreleasepool {
-            return view && [view handle:*static_cast<const SDL_Event *>(raw)];
-        }
+        const auto& event = *static_cast<const SDL_Event *>(raw);
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            if (event.key.repeat || (event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F1))
+                return false;
+        } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (!paused && event.gbutton.button != SDL_GAMEPAD_BUTTON_BACK &&
+                event.gbutton.button != SDL_GAMEPAD_BUTTON_MISC1) return false;
+        } else return false;
+        bool handled = false;
+        panelOnMain([&] { handled = [view handle:event]; });
+        return handled;
     }
     void on_paused_tick() override {
-        @autoreleasepool { [view tick]; }
+        if (panelAction.exchange(false))
+            panelOnMain([this] { [view tick]; });
     }
     void on_stop(dream::System&, const char*) override {
         [view stop];
         view = nil;
         paused = false;
+        panelAction = false;
         touch.reset();
         current = {};
     }

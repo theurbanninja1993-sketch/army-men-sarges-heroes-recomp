@@ -18,6 +18,7 @@ struct Sample {
 class TouchPad {
     std::mutex mutex_;
     std::atomic<bool> pending_{false};
+    bool sideways_ = false;
     unsigned held_ = 0, taps_ = 0;
     float x_ = 0, y_ = 0, rx_ = 0, ry_ = 0;
 public:
@@ -25,12 +26,19 @@ public:
         std::lock_guard lock(mutex_);
         taps_ |= mask & ~held_;
         held_ = mask;
+        // Native strafe mode consumes forward/back even when X is below
+        // the game's movement threshold. Only enter on deliberate sideways
+        // motion. A small angle margin keeps diagonals from rapidly switching.
+        const float ax = std::abs(x), ay = std::abs(y);
+        sideways_ = sideways_ ? ax >= .18f && ax > .90f * ay
+                              : ax >= .24f && ax > 1.10f * ay;
         x_ = x; y_ = y; rx_ = rx; ry_ = ry;
         pending_ = true;
     }
     void reset() {
         std::lock_guard lock(mutex_);
         held_ = taps_ = 0;
+        sideways_ = false;
         x_ = y_ = rx_ = ry_ = 0;
         pending_ = false;
     }
@@ -52,7 +60,7 @@ public:
         set(C::StickLeft, -x_); set(C::StickRight, x_);
         set(C::StickUp, -y_); set(C::StickDown, y_);
         // Modern touch movement strafes without a third finger on RB.
-        s.pad.right_bumper = (mask & 2048u) || (x_ != 0 && !(mask & 512u));
+        s.pad.right_bumper = (mask & 2048u) || (sideways_ && !(mask & 512u));
         s.rx = rx_; s.ry = ry_;
         return s;
     }
