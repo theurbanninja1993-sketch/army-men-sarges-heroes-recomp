@@ -38,11 +38,13 @@ cmake --build engine --target ios_check --parallel 3 -- -k 6
 
 for name in dream_render_probe dream_ios_boot_check; do
   file="engine/check/$name"
-  xcrun lipo -verify_arch arm64 "$file"
+  arch=$(xcrun lipo -archs "$file")
+  echo "$name architecture: $arch"
+  test "$arch" = arm64
   xcrun vtool -show-build "$file" | tee "$name.platform"
-  grep -Eq 'platform[[:space:]]+IOS$' "$name.platform"
+  grep -Eiq 'platform[[:space:]]+ios[[:space:]]*$' "$name.platform"
   xcrun otool -L "$file"
   xcrun nm -gU "$file" > "$name.symbols"
-  grep -E ' T _vkGetInstanceProcAddr$' "$name.symbols"
+  grep -E '[[:space:]]T[[:space:]]+_vkGetInstanceProcAddr$' "$name.symbols"
 done
 echo "Both ARM64 iOS binaries linked with MoltenVK. No game data, signing or execution."
