@@ -217,7 +217,7 @@ bool TextureCache::rendered_into(const TextureInfo& info) const {
 
 bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::uint32_t>& pixels,
                           std::uint32_t width, std::uint32_t height,
-                          const std::vector<std::vector<std::uint32_t>>* mips) {
+                          const std::vector<std::vector<std::uint32_t>>* mips, std::size_t compact_texels) {
     // Every level goes into one staging area, base level first.
     const std::uint32_t levels = 1u + (mips ? static_cast<std::uint32_t>(mips->size()) : 0u);
     std::vector<VkDeviceSize> offsets(levels);
@@ -227,6 +227,7 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
         const std::uint32_t lw = std::max(1u, width >> l), lh = std::max(1u, height >> l);
         bytes += (static_cast<VkDeviceSize>(lw) * lh * 4 + 15u) & ~VkDeviceSize{15};
     }
+    if (compact_texels) bytes = compact_texels * 4;
     auto level_data = [&](std::uint32_t l) -> const std::vector<std::uint32_t>& {
         return l == 0 ? pixels : (*mips)[l - 1];
     };
@@ -247,9 +248,18 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
         dst = static_cast<std::uint8_t*>(e.staging.mapped());
         source = e.staging.handle();
     }
-    for (std::uint32_t l = 0; l < levels; ++l) {
-        const auto& data = level_data(l);
-        std::memcpy(dst + offsets[l], data.data(), data.size() * 4);
+    if (compact_texels) {
+        const auto start = std::chrono::steady_clock::now();
+        if (!decode_compact_yuv(e.info, vram_, vram_size_, reinterpret_cast<std::uint32_t*>(dst),
+                                compact_texels))
+            return false;
+        decode_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count());
+    } else {
+        for (std::uint32_t l = 0; l < levels; ++l) {
+            const auto& data = level_data(l);
+            std::memcpy(dst + offsets[l], data.data(), data.size() * 4);
+        }
     }
 
     VkImageCreateInfo ici{};
@@ -299,8 +309,20 @@ bool TextureCache::upload(VkCommandBuffer cmd, Entry& e, const std::vector<std::
         copies[l].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
         copies[l].imageExtent = {std::max(1u, width >> l), std::max(1u, height >> l), 1};
     }
-    vkCmdCopyBufferToImage(cmd, source, e.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels,
-                           copies.data());
+    if (compact_texels) {
+        // Columns beyond the guest pitch read the start of the next row.
+        // The source regions overlap, but the destination rectangles never do.
+        const auto pitch = e.info.pitch;
+        copies[0].bufferRowLength = pitch;
+        copies[0].imageExtent.width = pitch;
+        auto right = copies[0];
+        right.bufferOffset += pitch * 4;
+        right.imageOffset.x = static_cast<std::int32_t>(pitch);
+        right.imageExtent.width = width - pitch;
+        copies.push_back(right);
+    }
+    vkCmdCopyBufferToImage(cmd, source, e.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           static_cast<std::uint32_t>(copies.size()), copies.data());
 
     VkImageMemoryBarrier to_read = to_dst;
     to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -397,7 +419,12 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
     }
     std::vector<std::uint32_t> pixels;
     const auto t_decode = std::chrono::steady_clock::now();
-    if (!replacement || replacer_.dumping()) {
+    std::size_t compact_texels = 0;
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+    if (!replacement && !replacer_.dumping())
+        compact_texels = compact_yuv_texels(e.info, vram_size_);
+#endif
+    if (!compact_texels && (!replacement || replacer_.dumping())) {
         const bool decoded_ok = decode_texture(e.info, vram_, vram_size_, palette_, pixels);
         const auto ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
@@ -450,14 +477,16 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
             }
         }
     }
+    const auto before_decode = decode_ns;
     const auto t_upload = std::chrono::steady_clock::now();
     const bool uploaded =
         replacement
             ? upload(cmd, e, replacement->pixels, replacement->width, replacement->height)
-            : upload(cmd, e, pixels, e.info.width, e.info.height, mips.empty() ? nullptr : &mips);
+            : upload(cmd, e, pixels, e.info.width, e.info.height, mips.empty() ? nullptr : &mips,
+                     compact_texels);
     upload_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now() - t_upload)
-                                                .count());
+                                                .count()) - (decode_ns - before_decode);
     if (replacement && uploaded)
         ++replacer_.replaced;
     if (!uploaded) {

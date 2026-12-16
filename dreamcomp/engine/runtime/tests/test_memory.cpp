@@ -117,6 +117,37 @@ TEST_CASE("memory: store queues flush to the area QACR selects") {
     CHECK(m.faults().total() == 0);
 }
 
+TEST_CASE("memory: TA bursts retain scheduling, journaling and first mapping priority") {
+    for (bool shadowed : {false, true}) {
+        DcMemory m;
+        Recorder fifo, part;
+        if (shadowed)
+            m.map_mmio(0x10000020u, 0x10000040u, &part);
+        m.map_mmio(0x10000000u, 0x12000000u, &fifo);
+        if (!shadowed)
+            m.map_mmio(0x10000020u, 0x10000040u, &part);
+        m.write32(0xFF00003Cu, 4u << 2);
+        m.set_journaling(true);
+        unsigned accesses = 0;
+        m.on_device_access = [&] {
+            ++accesses;
+            CHECK_FALSE(m.journal_saw_device);
+            CHECK(fifo.burst.empty());
+            CHECK(part.burst.empty());
+        };
+        m.sq_flush(0xE0000020u);
+        CHECK(accesses == 1);
+        CHECK(m.journal_saw_device);
+        CHECK(part.burst.empty() == !shadowed);
+        CHECK(fifo.burst.empty() == shadowed);
+        m.on_device_access = {};
+        m.sq_flush(0xE07FFFE0u);
+        CHECK(fifo.burst_addr == 0x107FFFE0u);
+        m.sq_flush(0xE0800020u);
+        CHECK(fifo.burst_addr == 0x10800020u);
+    }
+}
+
 TEST_CASE("memory: MMIO dispatch hands physical addresses and sizes to the device") {
     DcMemory m;
     Recorder holly, tmu;
@@ -215,4 +246,49 @@ TEST_CASE("memory: a device write marks the journal as one that cannot be undone
     CHECK(dev.writes == 1);
     // The device write is not in the journal, so undoing cannot silently half-revert it.
     CHECK(m.journal.size() == 1);
+}
+
+TEST_CASE("memory: mirrored RAM tails and page permissions survive fast path changes") {
+    DcMemory m;
+    for (unsigned page = 0; page < 256; ++page) {
+        const auto addr = page << 24;
+        if (!dream::Memory::is_ram(addr)) continue;
+        m.write64(addr + 0xfffff8, 0x0807060504030201ull);
+        CHECK(m.read64(0x8cfffff8) == 0x0807060504030201ull);
+        CHECK(m.read8(addr + 0xffffff) == 8);
+    }
+    m.write16(0x8cffffff, 0xcafe);
+    CHECK(m.read16(0xacffffff) == 0xcafe);
+    CHECK(m.read8(0x8c000000) == 0xca);
+    m.write32(0x8cfffffd, 0x01234567);
+    CHECK(m.read32(0xacfffffd) == 0x01234567);
+    CHECK(m.read8(0x8c000000) == 1);
+    m.set_journaling(true);
+    m.write64(0x8cfffffd, 0x8877665544332211ull);
+    CHECK(m.read32(0x8c000000) == 0x77665544);
+    const auto writes_at_boundary = m.journal;
+    m.undo_journal();
+    CHECK(m.read32(0x8cfffffd) == 0x01234567);
+    m.journal = writes_at_boundary;
+    m.redo_journal();
+    CHECK(m.read64(0x8cfffffd) == 0x8877665544332211ull);
+    m.set_journaling(false);
+
+    unsigned writes = 0, reads = 0;
+    m.watch_lo = m.read_watch_lo = 0x0c000000;
+    m.watch_hi = m.read_watch_hi = 0x0c000004;
+    m.on_watch_write = [&](auto, auto, auto) { ++writes; };
+    m.refresh_fast_path();
+    m.write32(0x8c000000, 123);
+    CHECK(writes == 1);
+    m.on_watch_read = [&](auto, auto) { ++reads; };
+    m.refresh_fast_path();
+    CHECK(m.read32(0xac000000) == 123);
+    CHECK(reads == 1);
+    m.on_watch_read = nullptr;
+    m.on_watch_write = nullptr;
+    m.refresh_fast_path();
+    m.write32(0xac000000, 321);
+    CHECK(m.read32(0x8c000000) == 321);
+    CHECK(m.faults().total() == 0);
 }

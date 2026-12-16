@@ -57,6 +57,13 @@ private:
     // fired (~80 000 a second) and touched a whole Event -- string, std::function, stats -- per
     // entry for one number. Same order: ties still go to the lowest id.
     std::vector<std::uint64_t> deadlines_;
+    // Cache the earliest event across the final advance_to check and the next
+    // guest poll. Equal deadlines retain the original lowest-id ordering.
+    // A few devices run continuously. The rest are usually disarmed.
+    // Larger test or extension configurations retain the full scan.
+    std::uint64_t armed_mask_ = 0;
+    mutable std::size_t first_ = 0;
+    mutable bool first_valid_ = false;
     std::uint64_t now_ = 0;
 };
 

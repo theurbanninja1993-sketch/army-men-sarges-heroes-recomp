@@ -152,3 +152,103 @@ TEST_CASE("pvr: STARTRENDER completes on the clock; texture and frame-buffer pat
         m.write32(0x10000000u + 4 * i, i == 0 ? Rig::pcw(pvr::kEndOfList, pvr::kOpaque) : 0);
     CHECK(r.core.ta.chunks == before + 1);
 }
+
+TEST_CASE("pvr: YUV conversion joins four luma tiles and shares chroma across row pairs") {
+    Rig rig;
+    constexpr unsigned base = 0x1000;
+    rig.sys.memory.write32(0xa05f8148u, base);
+    rig.sys.memory.write32(0xa05f814cu, 1);  // Two macroblocks per row.
+    std::uint32_t words[96];
+    auto* src = reinterpret_cast<std::uint8_t*>(words);
+    for (unsigned block = 0; block < 2; ++block) {
+        for (unsigned i = 0; i < sizeof words; ++i)
+            src[i] = static_cast<std::uint8_t>(i * 43 + i / 7 + block * 11);
+        for (unsigned i = 0; i < 96; i += 8)
+            rig.core.write_burst(pvr::Core::kYuvBase, words + i);
+        for (unsigned y = 0; y < 16; ++y) {
+            const auto* row = rig.sys.memory.vram() + base + y * 64 + block * 32;
+            for (unsigned x = 0; x < 16; ++x) {
+                const unsigned chroma = (x % 2) * 64 + (y / 2) * 8 + x / 2;
+                const unsigned tile = (y / 8) * 2 + x / 8;
+                const unsigned luma = 128 + tile * 64 + (y % 8) * 8 + x % 8;
+                REQUIRE(row[x * 2] == src[chroma]);
+                REQUIRE(row[x * 2 + 1] == src[luma]);
+            }
+        }
+    }
+}
+
+TEST_CASE("pvr: mixed YUV bursts match scalar writes across macroblocks and VRAM wrap") {
+    Rig burst, scalar;
+    constexpr auto port = pvr::Core::kYuvBase;
+    constexpr unsigned words_count = 192;
+    std::uint32_t data[words_count];
+    for (unsigned i = 0; i < words_count; ++i) data[i] = 0x87a65bf3u * (i + 1);
+    for (Rig* rig : {&burst, &scalar}) {
+        rig->sys.memory.write32(0xa05f8148u, 0x7ffff8u);
+        rig->sys.memory.write32(0xa05f814cu, 1);
+    }
+    scalar.sys.memory.set_journaling(true);  // Observe every output word separately.
+    for (auto word : data) scalar.core.write(port, word, 4);
+    unsigned i = 0;
+    burst.core.write(port, data[i++], 4);
+    while (i + 8 <= words_count) {
+        burst.core.write_burst(port, data + i);
+        i += 8;
+    }
+    while (i < words_count) burst.core.write(port, data[i++], 4);
+    CHECK(burst.core.yuv_words == words_count);
+    CHECK(burst.core.texture_words == 256);
+    CHECK(scalar.sys.memory.journal.size() == 256);
+    CHECK(std::memcmp(burst.sys.memory.vram(), scalar.sys.memory.vram(), mem::DcMemory::kVramSize) == 0);
+    auto dirty = [](Rig& rig) {
+        std::vector<std::uint32_t> ranges;
+        rig.sys.memory.take_vram_dirty([&](auto lo, auto hi) { ranges.push_back(lo); ranges.push_back(hi); });
+        return ranges;
+    };
+    CHECK(dirty(burst) == dirty(scalar));
+}
+
+TEST_CASE("pvr: direct vertex runs respect store queue mapping, timing and parser state") {
+    Rig r;
+    r.sys.install();
+    auto& m = r.sys.memory;
+    auto& c = r.sys.ctx;
+    c.next_event = 500;
+    constexpr std::uint32_t dest = 0xe0000020u;
+    std::uint32_t v[24] = {};
+    v[0] = v[8] = 0xe0000000u;
+    v[16] = 0xf0000000u;
+    v[23] = 0xffabcdef;
+    m.set_qacr(0, 0x10);
+    m.set_qacr(1, 0x10);
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 100));
+    r.chunk(Rig::pcw(pvr::kPolygonOrModVol, pvr::kOpaque, 8));
+    m.set_qacr(1, 0x0c);
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 100));
+    m.set_qacr(1, 0x10);
+    CHECK_FALSE(r.sys.try_ta_vertices(0xe07fffe0, v, 3, 100));
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 500));
+    auto clock = m.on_device_access;
+    m.on_device_access = [] {};
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 100));
+    m.on_device_access = clock;
+    const int event = r.sys.sched.add("test", [](std::uint64_t, std::uint64_t) {});
+    r.sys.sched.request(event, 101);
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 101));
+    v[16] = 0;
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 100));
+    CHECK(r.core.ta.stream.size() == 8);
+    CHECK(r.sys.sched.now() == 0);
+    v[16] = 0xf0000000u;
+    REQUIRE(r.sys.try_ta_vertices(dest, v, 3, 100));
+    CHECK(r.sys.sched.now() == 100);
+    CHECK(r.core.ta.lists[0].vertices == 3);
+    CHECK(r.core.ta.lists[0].chunks == 4);
+    CHECK(r.core.ta.chunks == 4);
+    CHECK(r.core.reg(pvr::Core::kTaItpCurrent) == 128);
+    REQUIRE(r.core.ta.stream.size() == 32);
+    CHECK(r.core.ta.stream.back() == v[23]);
+    r.chunk(Rig::pcw(pvr::kSprite, pvr::kOpaque));
+    CHECK_FALSE(r.sys.try_ta_vertices(dest, v, 3, 100));
+}

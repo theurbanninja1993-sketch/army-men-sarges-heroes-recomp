@@ -2,6 +2,9 @@
 // Emitted code calls these; they are also what the differential harness exercises first.
 #pragma once
 
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -353,12 +356,25 @@ inline void ftrv(Ctx& c, unsigned n) noexcept {
     const float* v = &c.fr[n];
     const float x = v[0], y = v[1], z = v[2], w = v[3];
     const float* xm = c.xf;
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+    // Two rows at once. Keep the original double intermediates, rounding
+    // order and final float conversion, even in guest truncate mode.
+    for (unsigned i = 0; i < 4; i += 2) {
+        const auto row = [xm, i](unsigned j) { return vcvt_f64_f32(vld1_f32(xm + i + j)); };
+        auto pair = vmulq_n_f64(row(0), x);
+        pair = vaddq_f64(pair, vmulq_n_f64(row(4), y));
+        pair = vaddq_f64(pair, vmulq_n_f64(row(8), z));
+        pair = vaddq_f64(pair, vmulq_n_f64(row(12), w));
+        vst1_f32(c.fr + n + i, vcvt_f32_f64(pair));
+    }
+#else
     double r[4];
     for (unsigned i = 0; i < 4; ++i) {
         r[i] = static_cast<double>(xm[i]) * x + static_cast<double>(xm[i + 4]) * y +
                static_cast<double>(xm[i + 8]) * z + static_cast<double>(xm[i + 12]) * w;
     }
     for (unsigned i = 0; i < 4; ++i) c.fr[n + i] = static_cast<float>(r[i]);
+#endif
 }
 
 // LDS Rm,FPSCR: store, swap banks if FR changed, and program the host rounding/denormal mode.

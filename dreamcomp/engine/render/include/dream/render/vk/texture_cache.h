@@ -143,7 +143,8 @@ private:
     // `mips` (dreamcomp): the smaller levels of a mipmapped texture, each half the last.
     bool upload(VkCommandBuffer cmd, Entry& entry, const std::vector<std::uint32_t>& pixels,
                 std::uint32_t width, std::uint32_t height,
-                const std::vector<std::vector<std::uint32_t>>* mips = nullptr);
+                const std::vector<std::vector<std::uint32_t>>* mips = nullptr,
+                std::size_t compact_texels = 0);
     // True when the texture's bytes overlap a region the renderer has written a frame into: a
     // render to texture, whose content changes every frame and is never dumped or replaced.
     bool rendered_into(const TextureInfo& info) const;

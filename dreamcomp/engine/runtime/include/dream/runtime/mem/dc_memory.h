@@ -103,6 +103,8 @@ public:
 
     std::uint8_t* ram() noexcept { return ram_.get(); }
     std::uint8_t* vram() noexcept { return vram_.get(); }
+    // Eight aligned words in the linear texture view, including mirrors.
+    void write_texture_burst(std::uint32_t offset, const std::uint32_t* words);
     // Video memory written by the guest since the last take (dreamcomp): 4 KB pages, offsets in
     // the 64-bit view (the texture cache's addresses). Every guest path into VRAM -- CPU stores,
     // store-queue bursts, the TA texture path, the YUV converter, DMA -- goes through store() or
@@ -225,7 +227,11 @@ public:
 
     // Store-queue area control registers (CCN QACR0/1 at 0xFF000038/0xFF00003C); bits 4:2 select
     // the 64 MB area the flushed data lands in.
-    void set_qacr(unsigned n, std::uint32_t v) noexcept { qacr_[n & 1] = v & 0x1Cu; }
+    void set_qacr(unsigned n, std::uint32_t v) noexcept {
+        qacr_[n & 1] = v & 0x1Cu;
+        queues_to_ram = qacr_[0] == 0x0cu && qacr_[1] == 0x0cu;
+    }
+    MmioHandler* ta_fifo() const noexcept { return ta_fifo_; }
     std::uint32_t qacr(unsigned n) const noexcept { return qacr_[n & 1]; }
 
     // Memory interface (the inline RAM fast path is in the base class)
@@ -249,6 +255,9 @@ public:
         fast_ram = (disabled || read_watch) ? nullptr : ram_.get();
         fast_stores = fast_ram && !journaling && !hash_writes && !(on_watch_write && watch_lo < watch_hi);
         fast_sq = fast_stores ? &sq_[0][0] : nullptr;
+#ifdef DREAM_RAM_PAGES
+        refresh_ram_pages();
+#endif
     }
     void set_journaling(bool on) noexcept {
         journaling = on;
@@ -294,6 +303,9 @@ private:
 
     std::unique_ptr<std::uint8_t[]> ram_, vram_, aram_, bios_, flash_, ocram_;
     std::vector<Range> phys_mmio_, p4_mmio_;
+    // Cache only a complete, unshadowed TA FIFO mapping for store-queue bursts.
+    static constexpr std::uint32_t kTaBegin = 0x10000000u, kTaEnd = 0x10800000u;
+    MmioHandler* ta_fifo_ = nullptr;
     std::uint32_t sq_[2][8]{};
     std::uint32_t qacr_[2]{};
     std::uint32_t ccn_[16]{};  // PTEH..QACR1 word registers at 0xFF000000 + 4n (CCR, TRA, EXPEVT,

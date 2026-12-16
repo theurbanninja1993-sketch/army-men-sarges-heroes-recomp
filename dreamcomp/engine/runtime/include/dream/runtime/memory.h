@@ -31,23 +31,42 @@ public:
     // fight, 96 % of the stores that missed the RAM path -- and each went through the virtual slow
     // path and the general address decoder to copy 4 bytes.
     std::uint32_t* fast_sq = nullptr;
+    // True only when both QACRs target main RAM. A direct burst still
+    // requires fast_sq and fast_ram (disabled while tracing or journaling).
+    bool queues_to_ram = false;
     static constexpr bool is_sq(std::uint32_t a) noexcept { return (a & 0xFC000000u) == 0xE0000000u; }
     static constexpr bool is_ram(std::uint32_t a) noexcept {
         // Area 3 through P0-P3 only: P4 (0xE0000000 up) is never RAM, whatever its bits say.
         return (a & 0x1C000000u) == 0x0C000000u && a < 0xE0000000u;
     }
 
+#ifdef DREAM_GUEST_RETURNS
+    bool allow_guest_return = false;
+    bool guest_return_pending = false;
+#endif
+#ifdef DREAM_RAM_PAGES
+    // One entry per 16 MiB guest page. All physical RAM mirrors share one host buffer.
+    std::uint8_t* read_pages[256]{};
+    std::uint8_t* write_pages[256]{};
+    void refresh_ram_pages() noexcept {
+        for (unsigned i = 0; i < 256; ++i) {
+            if (!is_ram(i << 24)) continue;
+            read_pages[i] = fast_ram;
+            write_pages[i] = fast_stores ? fast_ram : nullptr;
+        }
+    }
+#endif
     std::uint8_t read8(std::uint32_t a) {
-        if (fast_ram && is_ram(a))
-            return fast_ram[a & 0x00FFFFFFu];
+        if (auto* page = read_page(a); page) [[likely]]
+            return page[a & 0x00FFFFFFu];
         return read8_slow(a);
     }
     std::uint16_t read16(std::uint32_t a) { return fast_load<std::uint16_t>(a, &Memory::read16_slow); }
     std::uint32_t read32(std::uint32_t a) { return fast_load<std::uint32_t>(a, &Memory::read32_slow); }
     std::uint64_t read64(std::uint32_t a) { return fast_load<std::uint64_t>(a, &Memory::read64_slow); }
     void write8(std::uint32_t a, std::uint8_t v) {
-        if (fast_stores && is_ram(a))
-            fast_ram[a & 0x00FFFFFFu] = v;
+        if (auto* page = write_page(a); page) [[likely]]
+            page[a & 0x00FFFFFFu] = v;
         else
             write8_slow(a, v);
     }
@@ -68,14 +87,28 @@ public:
     virtual void sq_flush(std::uint32_t addr) = 0;
 
 private:
+    std::uint8_t* read_page(std::uint32_t a) const noexcept {
+#ifdef DREAM_RAM_PAGES
+        return read_pages[a >> 24];
+#else
+        return is_ram(a) ? fast_ram : nullptr;
+#endif
+    }
+    std::uint8_t* write_page(std::uint32_t a) const noexcept {
+#ifdef DREAM_RAM_PAGES
+        return write_pages[a >> 24];
+#else
+        return fast_stores && is_ram(a) ? fast_ram : nullptr;
+#endif
+    }
     // An access that would run past the end of RAM (an unaligned word at the last byte) takes the
     // slow path, which knows what the hardware does there.
     template <typename T>
     T fast_load(std::uint32_t a, T (Memory::*slow)(std::uint32_t)) {
         const std::uint32_t o = a & 0x00FFFFFFu;
-        if (fast_ram && is_ram(a) && o <= 0x01000000u - sizeof(T)) {
+        if (auto* page = read_page(a); page && o <= 0x01000000u - sizeof(T)) [[likely]] {
             T v;
-            std::memcpy(&v, fast_ram + o, sizeof(T));
+            std::memcpy(&v, page + o, sizeof(T));
             return v;
         }
         return (this->*slow)(a);
@@ -83,10 +116,19 @@ private:
     template <typename T>
     void fast_store(std::uint32_t a, T v, void (Memory::*slow)(std::uint32_t, T)) {
         const std::uint32_t o = a & 0x00FFFFFFu;
-        if (fast_stores && is_ram(a) && o <= 0x01000000u - sizeof(T)) {
-            std::memcpy(fast_ram + o, &v, sizeof(T));
+        if (auto* page = write_page(a); page && o <= 0x01000000u - sizeof(T)) [[likely]] {
+            std::memcpy(page + o, &v, sizeof(T));
             return;
         }
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(DREAM_RAM_PAGES)
+        // Keep a single copy of the store-queue checks and device dispatch
+        // per width, outside the translated RAM store at each guest PC.
+        (void)slow;
+        store_outside_page(a, v);
+    }
+    template <typename T>
+    [[gnu::noinline]] void store_outside_page(std::uint32_t a, T v) {
+#endif
         if constexpr (sizeof(T) == 4 || sizeof(T) == 8) {
             // A word into its slot, a double word (8-byte aligned) into two, as the slow path does.
             if (fast_sq && is_sq(a) && (sizeof(T) == 4 || (a & 7u) == 0)) {
@@ -94,7 +136,13 @@ private:
                 return;
             }
         }
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(DREAM_RAM_PAGES)
+        if constexpr (sizeof(T) == 4) write32_slow(a, v);
+        else if constexpr (sizeof(T) == 8) write64_slow(a, v);
+        else write16_slow(a, v);
+#else
         (this->*slow)(a, v);
+#endif
     }
 };
 

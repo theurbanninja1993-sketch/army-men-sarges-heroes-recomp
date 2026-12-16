@@ -65,6 +65,10 @@ grep -E ' T _army_ios_run$' engine.exports
 grep -E ' T _vkGetInstanceProcAddr$' engine.exports
 grep -F '__ZN5dream3sh418register_functions' engine.exports
 grep -F 'register_pal_functions' engine.exports
+# Both native and guest calls cross this framework boundary.
+for symbol in call_guest_indirect deliver_guest_irq batch_wait divide_steps; do
+  grep -F "$symbol" engine.exports
+done
 # The handwritten DREAMCOMP_HOOK macros live in dream::gen too. Permit
 # only those seven public hooks and reject every other generated symbol.
 grep '__ZN5dream3gen' engine.exports > engine.hooks

@@ -11,6 +11,8 @@ set(DREAM_RENDERER ON CACHE BOOL "")
 set(DREAM_BUILD_TESTS OFF CACHE BOOL "")
 find_package(SDL3 CONFIG REQUIRED)
 find_package(Vulkan REQUIRED)
+# Both regions and every consumer of Memory must agree on the guest ABI.
+add_compile_definitions(DREAM_RAM_PAGES DREAM_GUEST_RETURNS DREAM_IOS_FAST DREAM_IOS_REGIONS)
 add_subdirectory(../dreamcomp dreamcomp EXCLUDE_FROM_ALL)
 if(NOT TARGET dream_render_vk OR NOT TARGET dream_audio)
   message(FATAL_ERROR "Both the Vulkan renderer and SDL audio must be built")

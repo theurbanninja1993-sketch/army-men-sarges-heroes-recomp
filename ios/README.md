@@ -53,10 +53,24 @@ finish the log and Share log before starting another game.
   interval in each sample. Audio underruns and dropped samples are deltas.
   The log stays on the device until shared or copied over USB.
 
+## Build 6 performance checks
+
+Both regions use a RAM page table, the revised ARM7 audio CPU and scheduler,
+and the ARM64 YUV converter with compact uploads for overlapping video rows.
+The USA build additionally uses checked short paths for the movie decoder,
+geometry, memory transfers and waits. It propagates guest task changes through
+translated calls. PAL keeps its overlay dispatch and interrupt handling.
+Switching regions flushes the function and resume caches.
+
+Compare unskipped USA logos at 3× against build 5, especially ticks 600–720.
+Compare the section just before Level 1 objectives, then stand in the opening
+view for 20 seconds at 3×, 1× and 3× again. Check for picture corruption,
+changed audio timing, menu input and correct return to Play before trying PAL.
+
 ## Hosted Mac
 
 The workflow on the ios-build-check branch builds the engine, UIKit launcher
-and seven handwritten port hooks, plus two standalone toolchain checks. It
+and handwritten port hooks and helpers, plus two standalone toolchain checks. It
 downloads checksum-pinned SDL 3.4.18 sources and MoltenVK 1.4.2 for iOS.
 Xcode cross-compiles for ARM64. On Intel Macs the runner's NDK supplies
 glslc solely for compiling portable SPIR-V shaders. The job checks device
@@ -81,7 +95,7 @@ gh run download RUN_ID -n ios-runtime -D build-ios/runtime
 cmake -G Ninja -S dreamcomp/engine -B build-ios/host -DDREAM_BUILD_TESTS=OFF -DDREAM_WERROR=OFF -DDREAM_DEV_INTERPRETER=OFF -DDREAM_RENDERER=OFF
 cmake --build build-ios/host --target dream-translate --parallel 3
 mkdir -p build-ios/gen
-build-ios/host/translator/dream-translate game --config game/armymensh.toml --out-dir build-ios/gen
+build-ios/host/translator/dream-translate game --config game/armymensh.toml --guest-returns --cached-ram-switches --out-dir build-ios/gen
 for stage in probe en60 xfer; do
   build-ios/host/translator/dream-translate game --config "game/armymensh_pal_${stage}.toml" --out-dir build-ios/gen --overlay-full --no-fold
 done

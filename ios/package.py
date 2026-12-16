@@ -18,7 +18,7 @@ def plist(folder, name, framework=False):
                   CFBundleIdentifier=IDENTIFIER + (".engine" if framework else ""),
                   CFBundleName=name, CFBundleInfoDictionaryVersion="6.0",
                   CFBundlePackageType="FMWK" if framework else "APPL",
-                  CFBundleShortVersionString=VERSION, CFBundleVersion="5",
+                  CFBundleShortVersionString=VERSION, CFBundleVersion="6",
                   CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="16.0",
                   UIDeviceFamily=[1, 2], DTPlatformName="iphoneos")
     if not framework:
@@ -32,13 +32,15 @@ def plist(folder, name, framework=False):
 
 
 def package(runtime, guest, output):
+    if (guest / 'abi.txt').read_text().strip() != 'ios-ram-pages-guest-returns-v1':
+        raise ValueError('Recompile both regions with the current runtime memory layout')
     revision = (runtime / 'revision.txt').read_text().strip()
     current = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if current != revision and (len(revision) != 40 or
             any(c not in "0123456789abcdef" for c in revision) or
             subprocess.call(["git", "diff", "--quiet", revision, current, "--",
                              "dreamcomp", "game", "src", "ios/app", "ios/CMakeLists.txt",
-                             "ios/check.sh"], cwd=ROOT)):
+                             "ios/check.sh", "ios/fast", "ios/guest.py"], cwd=ROOT)):
         raise ValueError("Use the iOS runtime from the same Git revision")
     objs = []
     for name, count in [('armymensh', 7), ('armymensh_pal_probe', 4), ('armymensh_pal_en60', 2)]:
@@ -59,7 +61,7 @@ def package(runtime, guest, output):
         engine.chmod(0o755)
         plist(framework, 'ArmyEngine', True)
         plist(app, 'ArmyMen')
-        # No Apple SDK is copied. Clang emits just these stack guard imports
+        # No Apple SDK is copied. Clang emits these memory and stack guard imports
         # in the freestanding translation. Additional dependencies fail to link.
         system = stage / 'libSystem.tbd'
         system.write_text("""--- !tapi-tbd-v3
@@ -68,7 +70,7 @@ platform: ios
 install-name: '/usr/lib/libSystem.B.dylib'
 exports:
   - archs: [ arm64 ]
-    symbols: [ ___stack_chk_guard, ___stack_chk_fail, dyld_stub_binder ]
+    symbols: [ _memset, _memcpy, ___stack_chk_guard, ___stack_chk_fail, dyld_stub_binder ]
 ...
 """)
         launcher = stage / "main.o"

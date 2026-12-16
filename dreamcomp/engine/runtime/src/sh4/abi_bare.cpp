@@ -18,6 +18,10 @@
 
 #include "dream/runtime/sh4/ops.h"
 
+#if defined(DREAM_GUEST_RETURNS) && !defined(DREAM_PLAIN_INDIRECT_DISPATCH) && !defined(DREAM_IOS_REGIONS)
+#error "Deferred guest returns require a plain-dispatch runtime"
+#endif
+
 namespace dream::sh4 {
 namespace {
 
@@ -61,6 +65,19 @@ struct FnCacheEntry {
     GuestFn fn;  // null means the slot is empty; only hits are cached
 };
 FnCacheEntry g_fn_cache[kFnCacheSize]{};
+#ifdef DREAM_GUEST_RETURNS
+// Only cache interior labels in a translation with no overlays. A signature
+// anywhere in the table can change which overlapping range wins a lookup.
+struct ResumeSlot { std::uint32_t phys; ResumeFn fn; };
+ResumeSlot g_resume_cache[256]{};
+bool has_overlays = false;
+void refresh_overlay_state() noexcept {
+    const auto& active = table();
+    has_overlays = std::any_of(active.begin(), active.end(), [](const auto& e) {
+        return e.signature != nullptr;
+    });
+}
+#endif
 
 inline std::size_t fn_cache_slot(std::uint32_t phys) noexcept {
     return (phys >> 1) & (kFnCacheSize - 1);  // guest instructions are two-byte aligned
@@ -69,6 +86,9 @@ inline std::size_t fn_cache_slot(std::uint32_t phys) noexcept {
 // Anything that can change what find_function would answer has to empty this, or a run would keep
 // using a translation that is no longer the right one.
 void flush_fn_cache() noexcept {
+#ifdef DREAM_GUEST_RETURNS
+    for (auto& slot : g_resume_cache) slot = {};
+#endif
     for (auto& e : g_fn_cache) {
         e.phys = 0;
         e.fn = nullptr;
@@ -85,6 +105,9 @@ static void append_entries(std::vector<FunctionEntry>& t, const FunctionEntry* e
                                   entries[i].signature, entries[i].signature_words,
                                   entries[i].end ? entries[i].end & 0x1FFFFFFFu : 0u,
                                   entries[i].resume});
+#ifdef DREAM_GUEST_RETURNS
+    refresh_overlay_state();
+#endif
     // Signed (overlay) entries sort before the unconditional one at the same address.
     std::sort(t.begin(), t.end(), [](const FunctionEntry& a, const FunctionEntry& b) {
         if (a.address != b.address)
@@ -97,6 +120,9 @@ static void append_entries(std::vector<FunctionEntry>& t, const FunctionEntry* e
 void select_pal_table(bool pal) noexcept {
     flush_fn_cache();
     pal_table = pal;
+#ifdef DREAM_GUEST_RETURNS
+    refresh_overlay_state();
+#endif
 }
 void register_pal_functions(const FunctionEntry* entries, std::size_t count) noexcept {
     append_entries(table(true), entries, count);
@@ -278,6 +304,9 @@ struct IndirectFrame {
 };
 }  // namespace
 
+// A plain-dispatch build deliberately leaves this symbol undefined. Linking an
+// overlay translation that needs a tail runner must fail instead of misrouting a jump.
+#ifndef DREAM_PLAIN_INDIRECT_DISPATCH
 void tail_transfer(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     if (tail_runner && &tail_runner->context == &c && &tail_runner->memory == &m &&
         indirect_depth == tail_runner->depth) {
@@ -288,6 +317,7 @@ void tail_transfer(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     }
     nonlocal_return(c, m, pc);
 }
+#endif
 
 void nonlocal_return(Ctx& c, ::dream::Memory&, std::uint32_t pc) {
     if (trace_nonlocal())
@@ -305,7 +335,7 @@ void resume_miss(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     throw std::runtime_error("cannot resume translated code at " + hex(pc));
 }
 
-void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+static void resume_unchecked(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
     if (trace_nonlocal()) {
         const FunctionEntry* e = find_containing(pc, &m);
         std::fprintf(stderr, "resume: 0x%08x -> %s 0x%08x (pr 0x%08x r15 0x%08x)\n", pc,
@@ -313,6 +343,13 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
                      e ? e->address : 0u, c.pr, c.r[15]);
     }
     c.pc = pc;
+#ifdef DREAM_GUEST_RETURNS
+    auto& slot = g_resume_cache[(pc >> 1) & 255u];
+    if (slot.fn && slot.phys == (pc & 0x1fffffffu)) {
+        slot.fn(c, m, pc);
+        return;
+    }
+#endif
     // A tail transfer can land on a native BIOS entry, whose table row has no
     // guest-code extent. Resolve exact entries before looking for containing code.
     if (GuestFn fn = find_function(pc, &m)) {
@@ -327,6 +364,9 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
                 return;
             }
             if (e->resume) {
+#ifdef DREAM_GUEST_RETURNS
+                if (!has_overlays) slot = {phys, e->resume};
+#endif
                 e->resume(c, m, pc);
                 return;
             }
@@ -336,8 +376,38 @@ void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
 }
 
 namespace {
+void check_guest_return(Ctx& c, ::dream::Memory& m) {
+#ifdef DREAM_GUEST_RETURNS
+    if (m.guest_return_pending) {
+        m.guest_return_pending = false;
+        nonlocal_return(c, m, c.pc);
+    }
+#else
+    (void)c;
+    (void)m;
+#endif
+}
+}
+void resume_at(Ctx& c, ::dream::Memory& m, std::uint32_t pc) {
+    resume_unchecked(c, m, pc);
+    check_guest_return(c, m);
+}
+
+namespace {
 template <typename Start>
 void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
+#ifdef DREAM_GUEST_RETURNS
+    struct RestoreMode {
+        ::dream::Memory& m;
+        bool previous;
+        ~RestoreMode() { m.allow_guest_return = previous; }
+    } restore_mode{m, m.allow_guest_return};
+    m.allow_guest_return = !has_overlays && !trace_nonlocal();
+#ifdef DREAM_IOS_REGIONS
+    // Only the USA translation propagates deferred returns at every call.
+    if (pal_table) m.allow_guest_return = false;
+#endif
+#endif
     TailRunner runner{c, m, indirect_depth, tail_runner};
     tail_runner = &runner;
     struct RestoreRunner {
@@ -351,12 +421,24 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
         try {
             if (!resumed) {
                 start();
-                if (!runner.pending)
-                    return;  // the entry function returned through PR
+                if (!runner.pending
+#ifdef DREAM_GUEST_RETURNS
+                    && !m.guest_return_pending
+#endif
+                ) return;  // the entry function returned through PR
             } else {
                 // After a non-local return, resume at its actual guest PC.
-                resume_at(c, m, pc);
+                resume_unchecked(c, m, pc);
             }
+#ifdef DREAM_GUEST_RETURNS
+            if (m.guest_return_pending) {
+                m.guest_return_pending = false;
+                pc = c.pc;
+                if (pc == stop_pr) return;
+                resumed = true;
+                continue;
+            }
+#endif
             if (runner.pending) {
                 pc = runner.pc;
                 runner.pending = false;
@@ -384,7 +466,7 @@ void run_guest_impl(Ctx& c, ::dream::Memory& m, Start start) {
 }  // namespace
 
 void run_guest(Ctx& c, ::dream::Memory& m, std::uint32_t entry) {
-    run_guest_impl(c, m, [&] { resume_at(c, m, entry); });
+    run_guest_impl(c, m, [&] { resume_unchecked(c, m, entry); });
 }
 
 void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry) {
@@ -429,7 +511,19 @@ void dispatch_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
 
 }  // namespace
 
+#ifdef DREAM_GUEST_RETURNS
+// Translated callers propagate the pending return. A native caller must
+// unwind its own frames, including interrupt bookkeeping and destructors.
+void call_guest_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
+    dispatch_indirect(c, m, target);
+}
+#endif
+
 void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
+#ifdef DREAM_PLAIN_INDIRECT_DISPATCH
+    dispatch_indirect(c, m, target);
+    check_guest_return(c, m);
+#else
     IndirectFrame frame;
     // Routine overlay tail jumps need not unwind every caller.
     // Each indirect call has a runner at its own depth. True non-local returns still
@@ -454,6 +548,7 @@ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
     // Preserve its original unwind path while evaluating ordinary-call tails.
     if (!local_tails || (g_hooks && g_hooks->in_exception_frame())) {
         dispatch_indirect(c, m, target);
+        check_guest_return(c, m);
         return;
     }
     TailRunner runner{c, m, indirect_depth, tail_runner};
@@ -474,7 +569,16 @@ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
         if (!runner.pending && c.pr != return_pc)
             nonlocal_return(c, m, c.pr);
     }
+#endif
 }
+
+#ifdef DREAM_GUEST_RETURNS
+bool deliver_guest_irq(Ctx& c, ::dream::Memory& m) {
+    if (g_hooks) g_hooks->on_guest_poll(c, m);
+    else c.next_event = ~std::uint64_t{0};
+    return m.guest_return_pending;
+}
+#endif
 
 void deliver_irq(Ctx& c, ::dream::Memory& m) {
     if (g_hooks) {

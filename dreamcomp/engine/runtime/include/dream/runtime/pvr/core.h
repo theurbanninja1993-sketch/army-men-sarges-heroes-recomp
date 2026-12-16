@@ -55,6 +55,8 @@ public:
     static bool vertex_is_64(std::uint32_t pcw) noexcept;
 
 private:
+    friend class Core;
+    void consume(std::uint32_t pcw);
     enum State { kNs, kPlv32, kPlv64, kMlv64, kPlhv32, kPlhv64, kPlv64H, kMlv64H };
     State state_ = kNs;
     bool pending_v64_ = false;
@@ -83,6 +85,11 @@ public:
     std::uint32_t read(std::uint32_t addr, unsigned size) override;
     void write(std::uint32_t addr, std::uint32_t value, unsigned size) override;
     void write_burst(std::uint32_t addr, const std::uint32_t* words) override;
+
+    // Accept only a run of complete 32-byte vertices under an active header.
+    bool try_vertices(const std::uint32_t* words, std::uint32_t count);
+    // Contiguous main RAM, one complete 32-byte TA packet per chunk.
+    void write_ta_dma(const std::uint8_t* src, std::uint32_t chunks);
 
     std::uint32_t reg(std::uint32_t offset) const noexcept { return regs_[offset >> 2]; }
     // The whole register block, for callers that need several registers as a unit: describing the

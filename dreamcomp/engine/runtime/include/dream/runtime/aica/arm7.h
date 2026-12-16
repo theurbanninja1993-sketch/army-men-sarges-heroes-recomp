@@ -14,6 +14,7 @@ namespace dream::aica {
 class ArmBus {
 public:
     virtual ~ArmBus() = default;
+    // The returned backing store stays valid through one Arm7::run call.
     virtual std::uint8_t* aram() noexcept = 0;
     virtual std::uint32_t arm_reg_read(std::uint32_t offset, unsigned size) = 0;  // offset < 0x8000
     virtual void arm_reg_write(std::uint32_t offset, std::uint32_t value, unsigned size) = 0;
@@ -102,10 +103,10 @@ public:
 
 private:
     template <typename T>
-    T read(std::uint32_t addr);
+    T read(std::uint8_t* aram, std::uint32_t addr);
     template <typename T>
-    void write(std::uint32_t addr, T value);
-    std::uint32_t fetch(std::uint32_t addr);
+    void write(std::uint8_t* aram, std::uint32_t addr, T value);
+    std::uint32_t fetch(std::uint8_t* aram, std::uint32_t addr);
 
     void switch_mode(int mode, bool save_state);
     void update_cpsr();
@@ -114,7 +115,7 @@ private:
     void swi();
     void undefined();
     void fiq();
-    void step();
+    void step(std::uint8_t* aram, std::uint32_t opcode);
 
     ArmBus& bus_;
     RegPair r_[RN_ARM_REG_COUNT]{};

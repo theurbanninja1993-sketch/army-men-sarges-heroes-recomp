@@ -32,6 +32,33 @@ TEST_CASE("scheduler: events run in deadline order and may re-arm") {
     CHECK(s.next_deadline() == sched::kNever);
 }
 
+TEST_CASE("scheduler: sparse and overflow ids keep ordering through cancellation and rearming") {
+    sched::Scheduler s;
+    std::vector<int> fired;
+    for (int id = 0; id < 70; ++id) {
+        s.add("timer", [&, id](std::uint64_t, std::uint64_t) {
+            fired.push_back(id);
+            if (id == 63) {
+                s.cancel(64);
+                s.request(0, 0);
+                s.request(65, 3);
+            }
+        });
+    }
+    for (int id : {69, 65, 64, 63, 2}) s.request(id, 10);
+    CHECK(s.next_deadline() == 10);
+    s.request(2, 12);
+    s.advance_to(9);
+    CHECK(fired.empty());
+    s.advance_to(13);
+    const std::vector<int> expected{63, 0, 69, 2, 65};
+    CHECK(fired == expected);
+    CHECK(s.next_deadline() == sched::kNever);
+    s.request(63, 1);
+    s.cancel(63);
+    CHECK(s.next_deadline() == sched::kNever);
+}
+
 TEST_CASE("intc: selection honours priorities, IMASK and BL") {
     sh4::Intc intc;
     CHECK(!intc.select(0x700000F0u));
@@ -260,3 +287,80 @@ TEST_CASE("system: TRAPA enters the general exception vector with TRA and EXPEVT
     CHECK(sys.untranslated.total() == 1);
     sh4::set_hooks(nullptr);
 }
+
+#ifdef DREAM_GUEST_RETURNS
+TEST_CASE("system: a generated interrupt poll transfers to the new task and cleans its frame") {
+    static constexpr std::uint32_t entry = 0x0c703000, target = 0x0c704004;
+    static const sh4::FunctionEntry handlers[] = {
+        {0x0c702600, [](sh4::Ctx& c, Memory& m) {
+            m.write32(0xa05f6900, 8);
+            c.spc = target;
+            sh4::rte(c, m);
+        }},
+        {entry, [](sh4::Ctx& c, Memory& m) {
+            if (sh4::deliver_guest_irq(c, m)) return;
+            c.r[10] = 123;  // abandoned task
+        }},
+        {target - 4, [](sh4::Ctx&, Memory&) {}, nullptr, 0, target + 4,
+         [](sh4::Ctx& c, Memory&, std::uint32_t pc) {
+             CHECK(pc == target);
+             ++c.r[9];
+         }},
+    };
+    sh4::register_functions(handlers, 3);
+    System sys;
+    sys.install();
+    auto& c = sys.ctx;
+    c.vbr = 0x8c702000;
+    sh4::write_sr(c, 0x40000000u);
+    sys.memory.write32(0xa05f6930u, 8);
+    for (unsigned i = 1; i <= 2; ++i) {
+        sys.holly.raise(holly::Irq::VBlankIn);
+        c.pc = entry;
+        sh4::run_guest(c, sys.memory, entry);
+        CHECK(c.r[9] == i);
+        CHECK(c.r[10] == 0);
+        CHECK(sys.task_switch_rtes == i);
+        CHECK(sys.nesting == 0);
+        CHECK(sys.frame_pcs.empty());
+        CHECK(sys.frame_sps.empty());
+        CHECK_FALSE(sys.memory.guest_return_pending);
+        CHECK_FALSE(sys.memory.allow_guest_return);
+    }
+    sys.holly.raise(holly::Irq::VBlankIn);
+    c.pc = entry;
+    CHECK_THROWS_AS(sh4::deliver_irq(c, sys.memory), sh4::NonLocalReturn);
+    CHECK(sys.nesting == 0);
+    CHECK_FALSE(sys.memory.guest_return_pending);
+}
+
+TEST_CASE("system: interior resume cache respects aliases and lookup changes") {
+    constexpr std::uint32_t pc = 0x0c705004;
+    static const sh4::FunctionEntry code = {
+        pc - 4, [](sh4::Ctx&, Memory&) {}, nullptr, 0, pc + 4,
+        [](sh4::Ctx& c, Memory&, std::uint32_t addr) {
+            ++c.r[1];
+            c.r[2] = addr;
+        }};
+    sh4::register_functions(&code, 1);
+    sh4::Ctx c{};
+    BareMemory memory;
+    sh4::set_hooks(nullptr);
+    sh4::resume_at(c, memory, pc);
+    sh4::resume_at(c, memory, pc | 0x80000000u);
+    CHECK(c.r[1] == 2);
+    CHECK(c.r[2] == (pc | 0x80000000u));
+
+    sh4::set_interpret_range(pc - 4, pc + 4);
+    CHECK_THROWS_AS(sh4::resume_at(c, memory, pc), std::runtime_error);
+    sh4::set_interpret_range(0, 0);
+    sh4::resume_at(c, memory, pc);
+    CHECK(c.r[1] == 3);
+
+    static const sh4::FunctionEntry exact = {
+        pc, [](sh4::Ctx& c, Memory&) { c.r[1] = 42; }};
+    sh4::register_functions(&exact, 1);
+    sh4::resume_at(c, memory, pc);
+    CHECK(c.r[1] == 42);
+}
+#endif

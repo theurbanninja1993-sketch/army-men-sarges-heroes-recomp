@@ -61,6 +61,8 @@ struct EmitOptions {
     // docs/emitter-design.md "Entry-mode clones"). Off: every such function keeps its runtime tests.
     bool fp_entry_clones = true;
     std::vector<std::uint32_t> runtime_literals; // explicit pool words read from guest RAM
+    bool guest_returns = false;  // cooperate with the plain-dispatch runner
+    bool cached_ram_switches = false;  // recover absolute P1 pointers into physical-address code
 };
 
 // A run of bytes inside a function that discovery never decoded. Often a literal pool, sometimes

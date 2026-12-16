@@ -93,6 +93,7 @@ private:
     std::uint8_t* regs_;
     std::uint8_t* aram_;
     Channel* chans_;  // 64, allocated by the constructor
+    std::uint64_t enabled_mask_ = 0;
     DspState dsp_{};
     void dsp_step();
     void channels_init();

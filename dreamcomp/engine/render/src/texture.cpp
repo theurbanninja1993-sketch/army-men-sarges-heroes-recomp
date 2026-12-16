@@ -1,6 +1,9 @@
 // See texture.h.
 #include "dream/render/texture.h"
 
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -79,6 +82,43 @@ u32 yuv_to_rgba(s32 y, s32 u, s32 v) {
                      static_cast<u32>(std::clamp(g, 0, 255)),
                      static_cast<u32>(std::clamp(b, 0, 255)), 255u);
 }
+
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+// The movie decoder rewrites linear UYVY surfaces every frame. Convert
+// directly from VRAM without a temporary word buffer or Morton tables.
+template<int bits>
+int16x8_t divide_pow2(int16x8_t value) {
+    // C++ signed division truncates toward zero, including negative chroma.
+    const auto bias = vreinterpretq_s16_u16(vshrq_n_u16(
+        vreinterpretq_u16_s16(vshrq_n_s16(value, 15)), 16 - bits));
+    return vshrq_n_s16(vaddq_s16(value, bias), bits);
+}
+
+void linear_yuv(const u8* src, u32 width, u32 height, u32 pitch, u32* dst) {
+    const auto widen = [](uint8x8_t v) { return vreinterpretq_s16_u16(vmovl_u8(v)); };
+    for (u32 y = 0; y < height; ++y) {
+        const auto* row = src + static_cast<std::size_t>(y) * pitch * 2;
+        for (u32 x = 0; x < width; x += 16) {
+            const auto pixels = vld4_u8(row + x*2);
+            const auto u = vsubq_s16(widen(pixels.val[0]), vdupq_n_s16(128));
+            const auto v = vsubq_s16(widen(pixels.val[2]), vdupq_n_s16(128));
+            const auto even = widen(pixels.val[1]), odd = widen(pixels.val[3]);
+            const auto channel = [&](int16x8_t adjust) {
+                const auto pair = vzip_u8(vqmovun_s16(vaddq_s16(even, adjust)),
+                                          vqmovun_s16(vaddq_s16(odd, adjust)));
+                return vcombine_u8(pair.val[0], pair.val[1]);
+            };
+            uint8x16x4_t rgba;
+            rgba.val[0] = channel(divide_pow2<3>(vmulq_n_s16(v, 11)));
+            rgba.val[1] = channel(vnegq_s16(divide_pow2<5>(vmlaq_n_s16(vmulq_n_s16(u, 11), v, 22))));
+            rgba.val[2] = channel(divide_pow2<6>(vmulq_n_s16(u, 110)));
+            rgba.val[3] = vdupq_n_u8(255);
+            vst4q_u8(reinterpret_cast<u8*>(dst + x), rgba);
+        }
+        dst += width;
+    }
+}
+#endif
 
 u16 read16(const u8* p) {
     u16 v;
@@ -266,15 +306,55 @@ void convert_16(PixelFormat format, const std::vector<u16>& words, u32 w, u32 h,
 
 }  // namespace
 
+std::size_t compact_yuv_texels(const TextureInfo& info, std::size_t vram_size) {
+    const auto w = info.width, h = info.height, pitch = info.pitch;
+    if (info.format != PixelFormat::Yuv422 || info.twiddled || info.vq || info.mipmapped ||
+        !h || h > 1024 || !w || w > 1024 || pitch >= w || pitch < w - pitch ||
+        w % 16 || pitch % 16 || info.address > vram_size)
+        return 0;
+    const auto count = static_cast<std::size_t>(h - 1) * pitch + w;
+    return count <= (vram_size - info.address) / 2 ? count : 0;
+}
+
+bool decode_compact_yuv(const TextureInfo& info, const u8* vram, std::size_t vram_size,
+                        u32* out, std::size_t capacity) {
+    const auto count = compact_yuv_texels(info, vram_size);
+    if (!count || capacity < count || !out || !vram) return false;
+    const u8* src = vram + info.address;
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+    linear_yuv(src, static_cast<u32>(count), 1, 0, out);
+#else
+    for (std::size_t i = 0; i < count; i += 2, src += 4) {
+        out[i] = yuv_to_rgba(src[1], src[0], src[2]);
+        out[i + 1] = yuv_to_rgba(src[3], src[0], src[2]);
+    }
+#endif
+    return true;
+}
+
 bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette, std::vector<std::uint32_t>& out) {
     const u32 w = info.width, h = info.height;
+    const u32 pitch = info.pitch ? info.pitch : w;
+    // FMV surfaces can have a 640-texel pitch and a 1024-texel sampled
+    // width. Include the entire last row even when adjacent rows overlap.
+    const std::size_t row_words = h ? static_cast<std::size_t>(pitch) * (h - 1) +
+                                         std::max(w, pitch) : 0;
+#if (defined(__ANDROID__) || defined(DREAM_IOS_FAST)) && defined(__aarch64__)
+    if (info.format == PixelFormat::Yuv422 && !info.twiddled && !info.vq &&
+        !info.mipmapped && w && h && w <= 1024 && h <= 1024 && w % 16 == 0) {
+        if (info.address <= vram_size && row_words <= (vram_size - info.address) / 2) {
+            out.resize(static_cast<std::size_t>(w) * h);
+            linear_yuv(vram + info.address, w, h, pitch, out.data());
+            return true;
+        }
+    }
+#endif
     out.assign(static_cast<std::size_t>(w) * h, 0);
     if (info.format == PixelFormat::Reserved)
         return false;
 
     const u32 base = info.address + mipmap_base_offset(info);
-    const u32 pitch = info.pitch ? info.pitch : w;  // texels per row in memory (linear textures)
     const auto in_range = [&](u32 offset, u32 bytes) {
         return static_cast<std::size_t>(offset) + bytes <= vram_size;
     };
@@ -353,7 +433,7 @@ bool decode_texture(const TextureInfo& info, const std::uint8_t* vram, std::size
         case PixelFormat::Rgb565:
         case PixelFormat::Argb4444:
         case PixelFormat::BumpMap: {
-            if (!in_range(base, pitch * h * 2))
+            if (base > vram_size || row_words > (vram_size - base) / 2)
                 return false;
             // Every 16-bit format, YUV included, stores one word per texel at the texel's own
             // position, so the words are gathered into scan order first and converted after.
