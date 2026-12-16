@@ -26,9 +26,11 @@ int main() {
     for (float y : {-1.f, 1.f}) for (float x : {-.045f, .045f, .38f, -.38f}) {
         pad.update(0, x, y, .35f, -.20f);
         const auto walk = pad.poll();
-        auto mapped = army_modern_controls(walk.pad);
+        ArmyMove move;
+        auto mapped = army_modern_controls(walk.pad, &move);
+        assert(move.right == x && move.forward == -y);
         assert(!walk.pad.right_bumper && value(mapped, C::RightTrigger) == 0);
-        assert(value(mapped, y < 0 ? C::StickUp : C::StickDown) == 1);
+        assert(value(mapped, C::StickUp) == 1);
         assert(value(mapped, C::StickLeft) == 0 && value(mapped, C::StickRight) == 0);
         assert(walk.rx == .35f && walk.ry == -.20f);
     }
@@ -38,7 +40,7 @@ int main() {
         auto raw = pad.poll().pad;
         assert(value(raw, direction) == 1 && !raw.right_bumper); // Classic turn
         assert(value(army_modern_controls(raw), direction) == 0);
-        pad.update(rb, sign, 0, 0, 0);
+        pad.update(rt, sign, 0, 0, 0);
         auto strafe = army_modern_controls(pad.poll().pad);
         assert(value(strafe, direction) == 1 && value(strafe, C::RightTrigger) == 1);
         pad.update(0, sign, 0, 0, 0);
@@ -51,8 +53,8 @@ int main() {
     assert(value(sample.pad, C::RightTrigger) == 1);
     assert(value(sample.pad, C::StickLeft) == .65f && value(sample.pad, C::StickDown) == .25f);
     auto modern = army_modern_controls(pad.poll().pad);
-    assert(value(modern, C::X) == 1 && value(modern, C::StickLeft) == 0);
-    assert(value(modern, C::StickDown) == .25f && value(modern, C::RightTrigger) == 0);
+    assert(value(modern, C::X) == 1 && value(modern, C::StickLeft) == .65f);
+    assert(value(modern, C::StickDown) == .25f && value(modern, C::RightTrigger) == 1);
     pad.update(rt | rb, -.65f, .25f, .375f, -.125f);
     modern = army_modern_controls(pad.poll().pad);
     assert(value(modern, C::X) == 1 && value(modern, C::StickLeft) == .65f);

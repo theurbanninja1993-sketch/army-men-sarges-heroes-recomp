@@ -51,7 +51,7 @@ public:
         for (unsigned i = 0; i < 11; ++i) if (mask & (1u << i)) set(keys[i], 1);
         set(C::StickLeft, -x_); set(C::StickRight, x_);
         set(C::StickUp, -y_); set(C::StickDown, y_);
-        // Match physical controllers. Only the RB button enables strafe or
+        // Map RB independently of the stick for Modern scoped
         // quick zoom. Keep the raw stick intact for Classic and game menus.
         s.pad.right_bumper = (mask & (1u << 11)) != 0;
         s.rx = rx_; s.ry = ry_;

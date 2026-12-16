@@ -72,6 +72,7 @@ dest = 0x8C00CAA8
 [hooks]
 # Campaign camera: adjust native angles before orbit, collision, view and culling are built.
 0x0C0572A8 = "camera_update@entry"
+0x0C055F4C = "movement_heading@entry"
 0x0C01E5F4 = "projection_submit"
 
 # Native movie status: allow confirm/Start to end Midway/Saffire logo playback.

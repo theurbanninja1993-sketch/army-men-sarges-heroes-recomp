@@ -70,9 +70,9 @@ for symbol in call_guest_indirect deliver_guest_irq batch_wait divide_steps; do
   grep -F "$symbol" engine.exports
 done
 # The handwritten DREAMCOMP_HOOK macros live in dream::gen too. Permit
-# only those seven public hooks and reject every other generated symbol.
+# only those eight public hooks and reject every other generated symbol.
 grep '__ZN5dream3gen' engine.exports > engine.hooks
-test "$(wc -l < engine.hooks)" -eq 7
+test "$(wc -l < engine.hooks)" -eq 8
 if grep -Ev '__ZN5dream3gen[0-9]+dream_hook_(entry|exit)_[a-z_]+ERNS_3sh43CtxERNS_6MemoryE$' engine.hooks; then
   echo 'Unexpected translated unit in the generic runtime' >&2
   exit 1

@@ -1,10 +1,51 @@
 #pragma once
 #include "dream/render/input.h"
+#include <algorithm>
+#include <cmath>
+
+// The native game walks along the actor's heading. Express a free stick
+// as one heading relative to the view plus one analog speed. While firing,
+// keep the actor facing the view and use the original strafe animation.
+struct ArmyMove {
+    float right = 0, forward = 0;
+    bool firing = false, aiming = false;
+    bool moving() const { return right != 0 || forward != 0; }
+    bool aligned() const { return firing || aiming; }
+    float offset() const {
+        return aligned() || !moving() ? 0.f : std::atan2(right, forward) * 57.295779513f;
+    }
+};
+
+inline ArmyMove army_free_move(dream::render::GamepadSample& pad) {
+    using C = dream::render::PadControl;
+    auto key = [&](C k) -> float& { return pad.controls[static_cast<unsigned>(k)]; };
+    ArmyMove move{key(C::StickRight)-key(C::StickLeft), key(C::StickUp)-key(C::StickDown),
+                  key(C::X)>0, key(C::LeftTrigger)>0};
+    if (move.aiming) {
+        key(C::StickLeft) = key(C::StickRight) = 0;
+        return move;  // Preserve sniper zoom and quick zoom.
+    }
+    float speed = std::hypot(move.right, move.forward);
+    if (speed < .04f) { move.right = move.forward = speed = 0; }
+    key(C::RightTrigger) = move.firing && move.right != 0 ? 1.f : 0.f;
+    if (move.firing) {
+        const float scale = 1.f / std::max(1.f, speed);
+        key(C::StickLeft) = std::max(0.f, -move.right * scale);
+        key(C::StickRight) = std::max(0.f, move.right * scale);
+        key(C::StickUp) = std::max(0.f, move.forward * scale);
+        key(C::StickDown) = std::max(0.f, -move.forward * scale);
+    } else {
+        key(C::StickLeft) = key(C::StickRight) = key(C::StickDown) = 0;
+        key(C::StickUp) = std::min(1.f, speed);
+    }
+    return move;
+}
+
 
 // Modern physical controller -> the game's original Dreamcast actions.
 // Keyboard/mouse input is merged separately by the host.
 inline dream::render::GamepadSample army_modern_controls(
-    const dream::render::GamepadSample& physical) {
+    const dream::render::GamepadSample& physical, ArmyMove* motion = nullptr) {
     using dream::render::PadControl;
     auto result = physical;
     const auto input = [&](PadControl c) { return physical.controls[static_cast<unsigned>(c)]; };
@@ -19,12 +60,8 @@ inline dream::render::GamepadSample army_modern_controls(
         set(PadControl::Up, 0);
         set(PadControl::Down, 0);
     }
-    // Right bumper is the strafe modifier outside aim, and quick zoom during aim.
-    // Never feed an unintended left-stick turn into either camera mode.
-    if (!physical.right_bumper || aiming) {
-        set(PadControl::StickLeft, 0);
-        set(PadControl::StickRight, 0);
-    }
+    const auto move = army_free_move(result);
+    if (motion) *motion = move;
     return result;
 }
 

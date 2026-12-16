@@ -17,9 +17,11 @@ game's own pause menu. The separate settings panel pauses the game.
 - Controls offers Classic or Modern, rumble, touch size and opacity. Auto
   hides the touch pad while a controller is connected. Tap once to reveal
   the gear when it fades. On supports touch and a controller together.
-  In Modern, push the left stick up or down to walk. Hold RB and move
-  the stick sideways to strafe. LT aims and RT fires. While aiming, RB
-  switches to quick zoom and D-pad up/down adjusts scoped zoom.
+  Modern moves relative to the view with the left stick. The right stick
+  orbits independently. Sarge faces the direction of travel until you
+  fire (RT) or aim (LT), when he faces the camera's direction. Move
+  sideways while firing to strafe. While aiming, RB quick-zooms and
+  D-pad up/down adjusts scoped zoom.
 - Edit touch layout lets you drag the sticks, buttons, D-pad and gear.
   Move toolbar changes its position. Reset affects just the current layout.
   Classic and Modern each have a separate compact and wide layout. Tap

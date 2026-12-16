@@ -25,6 +25,8 @@ ARMY_LOCATION(saffire_filename, 0x8c0f022f, 0x8c0f0aff);
 ARMY_LOCATION(newly_pressed_buttons, 0x8c1fdbf8, 0x8c1fe738);
 ARMY_LOCATION(mission_phase, 0x8c18ed1c, 0x8c1a6174);
 ARMY_LOCATION(menu_inhibit, 0x8c18e770, 0x8c1a5bc0);
+ARMY_LOCATION(camera_update, 0x0c0572a8, 0x0c05b790);
+ARMY_LOCATION(movement_heading, 0x0c055f4c, 0x0c05a434);
 ARMY_LOCATION(follow_camera, 0x0c057964, 0x0c05be4c);
 ARMY_LOCATION(aim_camera, 0x0c057da8, 0x0c05c290);
 ARMY_LOCATION(projection_caller, 0x0c05720a, 0x0c05b6f2);

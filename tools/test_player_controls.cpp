@@ -1,5 +1,6 @@
 // Real port hooks over synthetic player cameras; no disc data or physical controllers.
 #include "dream/runtime/system.h"
+#include "dream/runtime/sh4/abi.h"
 #include "dream/runtime/host_ext.h"
 #include "dream/render/input.h"
 #include "dreamcomp/port.h"
@@ -15,7 +16,8 @@
 #include <vector>
 
 namespace dreamcomp { Settings test_settings; Settings& settings() { return test_settings; } }
-namespace dream::gen { bool dream_hook_entry_camera_update(dream::sh4::Ctx&, dream::Memory&); }
+namespace dream::gen { bool dream_hook_entry_camera_update(dream::sh4::Ctx&, dream::Memory&);
+bool dream_hook_entry_movement_heading(dream::sh4::Ctx&, dream::Memory&); }
 void army_mouse_settings_changed(dreamcomp::Settings&);
 static void check(bool yes, const char* message) {
     if (!yes) { std::fprintf(stderr,"FAIL: %s\n",message); std::exit(1); }
@@ -73,6 +75,47 @@ int main(int argc, char** argv) {
             check(dreamcomp::read_f32(m,camera(p)+0x10)==yaw,"second camera call cannot reuse motion");
         }
     }
+    // Simulate the translated wrappers. Both substitutions must be visible to
+    // the original code only, even when it hands off to another guest task.
+    using C = dream::render::PadControl;
+    static float observed;
+    static std::uint32_t steering;
+    const dream::sh4::FunctionEntry hooks[] = {
+        {army::layout::camera_update, [](dream::sh4::Ctx& c, dream::Memory& mem) {
+            check(!dream::gen::dream_hook_entry_camera_update(c,mem),"camera wrapper cannot recurse");
+            observed=dreamcomp::read_f32(mem,mem.read32(c.r[4]+0xa4)+4);
+        }},
+        {army::layout::movement_heading, [](dream::sh4::Ctx& c, dream::Memory& mem) {
+            check(!dream::gen::dream_hook_entry_movement_heading(c,mem),"steering wrapper cannot recurse");
+            steering=mem.read32(c.r[5]+0x38);
+        }}
+    };
+    dream::sh4::register_functions(hooks,2);
+    settings.set("controller_mode","modern");
+    for(unsigned p=0;p<4;++p) settings.set(dreamcomp::controller_mode_key(p),"inherit");
+    init();
+    extension->on_vblank(sys);
+    sys.ctx.r[4]=camera(0);
+    dream::gen::dream_hook_entry_camera_update(sys.ctx,m);
+    dream::render::KeyboardSample keys{};
+    dream::render::GamepadSample mapped{};
+    keys.controls[unsigned(C::StickRight)]=1;
+    check(extension->map_keyboard(keys,mapped),"Modern maps keyboard");
+    check(mapped.controls[unsigned(C::StickUp)]==1 && mapped.controls[unsigned(C::RightTrigger)]==0,"D runs right without strafe");
+    check(dream::gen::dream_hook_entry_camera_update(sys.ctx,m),"invoke native camera");
+    check(observed==10 && dreamcomp::read_f32(m,angles(0)+4)==100,"restore side heading after orbit");
+    sys.ctx.r[4]=angles(0)-0x18;sys.ctx.r[5]=0x8c600000;sys.ctx.r[6]=1;
+    m.write32(sys.ctx.r[5]+0x38,0xabcdef12);
+    check(dream::gen::dream_hook_entry_movement_heading(sys.ctx,m),"invoke native steering");
+    check(steering==0x40004000 && m.read32(sys.ctx.r[5]+0x38)==0xabcdef12,"restore both steering samples");
+    extension->on_controller_camera_player(0,1,0,true);
+    extension->on_vblank(sys);
+    sys.ctx.r[4]=camera(0);
+    dream::gen::dream_hook_entry_camera_update(sys.ctx,m);
+    check(observed>12 && observed<14 && dreamcomp::read_f32(m,angles(0)+4)==100,"look after release leaves heading alone");
+    keys.controls[unsigned(C::X)]=1;
+    extension->map_keyboard(keys,mapped);
+    check(mapped.controls[unsigned(C::RightTrigger)]==1 && dreamcomp::read_f32(m,angles(0)+4)==observed,"firing faces view and enables strafe");
     // Mode changes, per-player release, and pause cannot leak another player's input.
     settings.set("controller_mode","modern");
     for(unsigned p=0;p<4;++p)settings.set(dreamcomp::controller_mode_key(p),"inherit");

@@ -48,7 +48,8 @@ if 'mouseoff' in results:assert results['mouseoff'] == results['modern'], 'mouse
 for name in ('modern','leftup','aim','clamp'):
  if name not in results:continue
  r=results[name];reference=results['aimbase' if name=='aim' else 'base']
- assert abs(math.remainder(r['yaw']-r['player_yaw'],360)) < .02,name
+ expected_heading = r['yaw'] if name == 'aim' else reference['player_yaw']
+ assert abs(math.remainder(expected_heading-r['player_yaw'],360)) < .02,name
  assert r['pos'] == reference['pos'], 'right stick must not move the actor'
  if name in ('modern','aim'):
   assert 55 < math.remainder(r['yaw']-reference['yaw'],360) < 65,name

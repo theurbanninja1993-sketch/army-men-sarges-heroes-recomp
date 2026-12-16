@@ -18,7 +18,7 @@ def plist(folder, name, framework=False):
                   CFBundleIdentifier=IDENTIFIER + (".engine" if framework else ""),
                   CFBundleName=name, CFBundleInfoDictionaryVersion="6.0",
                   CFBundlePackageType="FMWK" if framework else "APPL",
-                  CFBundleShortVersionString=VERSION, CFBundleVersion="6",
+                  CFBundleShortVersionString=VERSION, CFBundleVersion="7",
                   CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="16.0",
                   UIDeviceFamily=[1, 2], DTPlatformName="iphoneos")
     if not framework:
@@ -32,7 +32,7 @@ def plist(folder, name, framework=False):
 
 
 def package(runtime, guest, output):
-    if (guest / 'abi.txt').read_text().strip() != 'ios-ram-pages-guest-returns-v1':
+    if (guest / 'abi.txt').read_text().strip() != 'ios-ram-pages-free-movement-v2':
         raise ValueError('Recompile both regions with the current runtime memory layout')
     revision = (runtime / 'revision.txt').read_text().strip()
     current = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
