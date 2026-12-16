@@ -58,6 +58,9 @@ public:
     bool rate_control = true;
 
     std::uint64_t pushed = 0, dropped = 0, blocks = 0, underruns = 0;
+#ifdef DREAM_IOS_FAST
+    std::uint64_t queue_ns = 0;  // Wall time in SDL queue management, once per block.
+#endif
     float ratio = 1.0f;  // the playback ratio last set
     const std::string& error() const noexcept { return error_; }
 

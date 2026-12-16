@@ -12,6 +12,11 @@
 
 namespace dream::gdrom {
 
+#ifdef DREAM_IOS_FAST
+// Measured only on a CHD cache miss. Read the counter from the guest thread.
+inline thread_local std::uint64_t chd_read_ns = 0;
+#endif
+
 constexpr std::uint32_t kFadOffset = 150;    // FAD = LBA + 150
 constexpr std::uint32_t kHdAreaLba = 45000;  // first LBA of a GD-ROM's high-density area
 constexpr std::uint32_t kUserBytes = 2048;

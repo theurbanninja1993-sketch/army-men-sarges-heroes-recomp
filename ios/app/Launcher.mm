@@ -9,6 +9,7 @@
 #include "dream/runtime/host_ext.h"
 #include "dreamcomp/settings.h"
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -197,6 +198,10 @@ static int runGame(BOOL pal, int width, int height) {
     std::string data = support().fileSystemRepresentation;
     dreamcomp::Settings saved;
     saved.load(data + "/settings.ini");
+    // Pipelines and vertex bindings must use the same layout for the entire session.
+    const bool batch = saved.get("ios_batch_geometry", "true") != "false";
+    setenv("DREAM_BATCH_STRIPS", batch ? "1" : "0", 1);
+    fprintf(stderr, "iOS: geometry batching %s\n", batch ? "on" : "off");
     std::vector<std::string> args = {NSBundle.mainBundle.executablePath.fileSystemRepresentation,
         "--no-launcher", "--window", "--fullscreen", "--config", config(pal).fileSystemRepresentation,
         "--disc", imagePath(pal).fileSystemRepresentation, "--vmu", docs + (pal ? "/vmu_pal_a1.bin" : "/vmu_a1.bin"),

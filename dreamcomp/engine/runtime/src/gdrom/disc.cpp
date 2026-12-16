@@ -2,6 +2,7 @@
 #include "dream/runtime/gdrom/mod_disc.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -427,7 +428,15 @@ private:
     const std::uint8_t* frame_ptr(std::uint32_t frame) {
         const std::uint32_t hunk = frame / frames_per_hunk_;
         if (hunk != cached_hunk_) {
-            if (chd_read(chd_, hunk, hunk_buf_.data()) != CHDERR_NONE)
+#ifdef DREAM_IOS_FAST
+            const auto start = std::chrono::steady_clock::now();
+#endif
+            const auto result = chd_read(chd_, hunk, hunk_buf_.data());
+#ifdef DREAM_IOS_FAST
+            chd_read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count();
+#endif
+            if (result != CHDERR_NONE)
                 return nullptr;
             cached_hunk_ = hunk;
         }

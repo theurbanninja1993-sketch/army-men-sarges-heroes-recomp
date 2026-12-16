@@ -21,7 +21,7 @@ static NSString *readValue(NSString *key, NSString *fallback) {
 static Prefs *preferences() {
     Prefs *values = [@{@"touch_controls":@"auto", @"touch_mode":@"classic", @"controller_mode":@"modern",
         @"modern_facing":@"aim_view", @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
-        @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true",
+        @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true", @"ios_batch_geometry":@"true",
         @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display",
         @"touch_layout_modern_compact":@"default", @"touch_layout_modern_wide":@"default",
         @"touch_layout_classic_compact":@"default", @"touch_layout_classic_wide":@"default"} mutableCopy];
@@ -193,7 +193,8 @@ static UIStackView *bar(NSArray<UIView *> *items) {
             [self add:@"aspect" name:@"Aspect ratio" options:@"original|expanded" labels:@"Original 4:3|Expanded"];
             [self add:@"hud_layout" name:@"HUD layout" options:@"center|edges" labels:@"Centered|Edges"];
             [self add:@"sharp_2d" name:@"Sharp 2D graphics" options:@"true|false" labels:@"On|Off"];
-            _hint.text = @"Expanded fits the display up to 16:9. Higher resolutions use more memory.";
+            [self add:@"ios_batch_geometry" name:@"Batch geometry" options:@"true|false" labels:@"On|Off"];
+            _hint.text = @"Expanded fits up to 16:9. Batch geometry changes take effect on the next game launch.";
             break;
         case 2:
             [self percent:@"volume" name:@"Master volume" from:0 to:100];

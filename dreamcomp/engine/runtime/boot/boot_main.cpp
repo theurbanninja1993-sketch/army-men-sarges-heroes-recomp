@@ -509,9 +509,6 @@ struct Live {
             ++backgrounds;
         for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
         const dream::render::Frame& frame = decoder.frame();
-#ifdef DREAM_IOS_PANEL
-        performance.draw(frame.vertices.size(), frame.polygon_count());
-#endif
         // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
         geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
         geometry.shadow_scale = static_cast<float>(pvr_.reg(0x074) & 0xFFu) / 256.0f;
@@ -571,6 +568,9 @@ struct Live {
             }
             return;
         }
+#ifdef DREAM_IOS_PANEL
+        performance.draw(frame.vertices.size(), frame.polygon_count(), renderer.strip_draw_calls);
+#endif
         write_back();
         ++rendered;
     }
@@ -2689,6 +2689,9 @@ int main(int argc, char** argv) {
         auto previous_vblank = std::move(sys.spg.on_vblank_out);
         sys.spg.on_vblank_out = [&, previous_vblank,
                                  due = std::chrono::steady_clock::time_point{}]() mutable {
+#ifdef DREAM_IOS_PANEL
+            const auto guest_end = std::chrono::steady_clock::now();
+#endif
             if (previous_vblank)
                 previous_vblank();
             const auto vblank_at = std::chrono::steady_clock::now();
@@ -2877,7 +2880,7 @@ int main(int argc, char** argv) {
 #ifdef DREAM_IOS_PANEL
             live->performance.sample(sys.spg.frames(), live->scale_,
                                      sys.memory.read32(army::layout::mission_phase),
-                                     live->decoded_frames, live->pacing);
+                                     live->decoded_frames, live->pacing, guest_end, vblank_at);
 #endif
         };
     }

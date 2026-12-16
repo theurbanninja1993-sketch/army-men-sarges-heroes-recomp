@@ -57,6 +57,29 @@ finish the log and Share log before starting another game.
   interval in each sample. Audio underruns and dropped samples are deltas.
   The log stays on the device until shared or copied over USB.
 
+## Build 10 rendering test
+
+Graphics → Batch geometry defaults to On for both regions. It groups consecutive
+triangle strips that share draw state, preserves their order with primitive
+restart and uploads 32-byte vertices. Off uses individual strips and the
+original 56-byte vertex format. Apply the choice, exit to Play and start the
+game again to rebuild the pipelines. Keep resolution, camera and timing the
+same for a comparison. No changes to saves or disc imports are needed.
+
+In the log, check the startup line for the active mode. Compare `strip_calls`
+with `polygons` to measure draw reduction. `draws` still counts guest renders.
+For each sample the slowest tick has these additional timings in milliseconds.
+
+- `worst_guest` spans the previous sample timestamp to the start of the
+  vblank callback. This can include rendering, disc reads, audio work,
+  time off the CPU and the previous log write.
+- `worst_hook` covers the vblank hooks. `worst_input` covers the input poll.
+  `worst_pace` is remaining time after those spans and presentation,
+  including intentional pacing sleeps.
+- `worst_disc` covers CHD cache misses and `worst_queue` covers SDL sound
+  queue work. These overlap the spans above. Compare with `worst_cpu`
+  and `worst_wait` to help distinguish CPU work from blocking.
+
 ## Build 6 performance checks
 
 Both regions use a RAM page table, the revised ARM7 audio CPU and scheduler,

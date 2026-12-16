@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +69,16 @@ void Sink::push(std::int16_t left, std::int16_t right) {
     ++pushed;
     if (block_.size() < kBlockFrames * 2)
         return;
+#ifdef DREAM_IOS_FAST
+    struct BlockTimer {
+        std::uint64_t& total;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~BlockTimer() {
+            total += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start).count();
+        }
+    } timer{queue_ns};
+#endif
     const unsigned queued = queued_samples();
     // Ran dry since the last block (not counting the very first fill): something was audible.
     if (queued == 0 && blocks > 0)

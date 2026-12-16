@@ -1,6 +1,7 @@
 #pragma once
 #include "game_layout.h"
 #include "dream/audio/sink.h"
+#include "dream/runtime/gdrom/disc.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -19,11 +20,14 @@ struct Performance {
     struct Snapshot {
         Clock::time_point at{};
         U tick = 0, cpu = 0, render = 0, decode = 0, offscreen = 0, window = 0;
+        U disc = 0, queue = 0;
         U textures = 0, pipelines = 0, decoded = 0, underruns = 0, dropped = 0;
     } prev;
     struct Interval {
         unsigned scale = 0, phase = 0, count = 0, late = 0, severe = 0;
         U vertices = 0, polygons = 0, draws = 0, peak = 0, logo_ticks = 0;
+        U calls = 0;
+        double guest_ms = 0, hook_ms = 0, input_ms = 0, pace_ms = 0, disc_ms = 0, queue_ms = 0;
         Snapshot base;
         double wall = 0, present = 0;
         U worst = 0;
@@ -33,7 +37,9 @@ struct Performance {
     const dream::audio::Sink* audio = nullptr;
     U vertices = 0, polygons = 0, peak = 0, draws = 0;
 
-    void draw(U v, U p) {
+    U calls = 0;
+    void draw(U v, U p, U commands) {
+        calls += commands;
         vertices += v;
         polygons += p;
         peak = std::max(peak,v);
@@ -53,7 +59,9 @@ struct Performance {
                     "offscreen_ms=%.2f window_ms=%.2f decode_ms=%.2f textures=%llu pipes=%llu "
                     "draws=%llu vertices=%llu polygons=%llu peak_vertices=%llu fb=%llu "
                     "audio=%d underruns=%llu dropped=%llu worst_tick=%llu worst_ms=%.2f "
-                    "worst_cpu=%.2f worst_render=%.2f worst_present=%.2f worst_wait=%.2f\n",
+                    "worst_cpu=%.2f worst_render=%.2f worst_present=%.2f worst_wait=%.2f "
+                    "strip_calls=%llu worst_guest=%.2f worst_hook=%.2f worst_input=%.2f "
+                    "worst_pace=%.2f worst_disc=%.2f worst_queue=%.2f\n",
                     z.tick,b.count,b.scale,b.phase,b.logo_ticks,n*1000./b.wall,
                     static_cast<double>(b.times[(b.count*95-1)/100]),b.late,b.severe,
                     z.cpu && a.cpu ? ms(z.cpu,a.cpu)/n : -1.,ms(z.render,a.render)/n,b.present/n,
@@ -61,18 +69,26 @@ struct Performance {
                     z.textures-a.textures,z.pipelines-a.pipelines,b.draws,b.vertices,b.polygons,
                     b.peak,z.decoded-a.decoded,audio && audio->is_open() ? 1:0,
                     z.underruns-a.underruns,z.dropped-a.dropped,b.worst,b.max_ms,b.cpu_ms,
-                    b.render_ms,b.present_ms,b.wait_ms);
+                    b.render_ms,b.present_ms,b.wait_ms,
+                    b.calls,b.guest_ms,b.hook_ms,b.input_ms,b.pace_ms,b.disc_ms,b.queue_ms);
         part = {};
     }
     void boundary() {
         flush();
         prev = {};
-        vertices = polygons = peak = draws = logo_poll = 0;
+        vertices = polygons = peak = draws = calls = logo_poll = 0;
     }
     template<class Pacing>
-    void sample(U tick, unsigned scale, unsigned phase, U decoded, const Pacing& p) {
+    void sample(U tick, unsigned scale, unsigned phase, U decoded, const Pacing& p,
+                Clock::time_point guest_end, Clock::time_point hooks_end) {
         Snapshot now{p.last,tick,p.last_cpu_ns,p.last_render_ns,p.last_decode_ns,
-                     p.last_offscreen_wait_ns,p.last_window_wait_ns,p.last_textures,
+                     p.last_offscreen_wait_ns,p.last_window_wait_ns,
+#ifdef DREAM_IOS_FAST
+                     dream::gdrom::chd_read_ns,audio ? audio->queue_ns : 0,
+#else
+                     0,0,
+#endif
+                     p.last_textures,
                      p.last_pipelines,decoded,audio ? audio->underruns : 0,
                      audio ? audio->dropped : 0};
         if (prev.at != Clock::time_point{} && now.at > prev.at && tick == prev.tick+1) {
@@ -89,8 +105,17 @@ struct Performance {
             b.vertices += vertices;
             b.polygons += polygons;
             b.draws += draws;
+            b.calls += calls;
             b.peak = std::max(b.peak,peak);
             if (dt > b.max_ms) {
+                // Partition elapsed wall time. Rendering, disc and audio can overlap
+                // the guest span. Residual pacing includes any intentional sleeps.
+                b.guest_ms = std::chrono::duration<double,std::milli>(guest_end-prev.at).count();
+                b.hook_ms = std::chrono::duration<double,std::milli>(hooks_end-guest_end).count();
+                b.input_ms = p.input_ms;
+                b.pace_ms = std::max(0.,dt-b.guest_ms-b.hook_ms-b.input_ms-p.present_ms);
+                b.disc_ms = ms(now.disc,prev.disc);
+                b.queue_ms = ms(now.queue,prev.queue);
                 b.worst=tick; b.max_ms=dt; b.present_ms=p.present_ms;
                 b.cpu_ms=now.cpu && prev.cpu ? ms(now.cpu,prev.cpu) : -1.;
                 b.render_ms=ms(now.render,prev.render);
@@ -98,7 +123,7 @@ struct Performance {
             }
         } else flush();
         prev = now;
-        vertices = polygons = peak = draws = logo_poll = 0;
+        vertices = polygons = peak = draws = calls = logo_poll = 0;
         if (part.count == part.times.size()) flush();
     }
 };

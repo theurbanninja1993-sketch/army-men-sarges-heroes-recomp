@@ -80,6 +80,7 @@ public:
 
     const std::string& error() const noexcept { return error_; }
     // Diagnostics from the last draw.
+    std::uint32_t strip_draw_calls = 0;
     std::uint32_t drawn_polygons = 0, drawn_vertices = 0, pipelines = 0, textured_polygons = 0,
                   blended_polygons = 0, punch_through_polygons = 0, modifier_triangles = 0;
 
@@ -136,8 +137,9 @@ private:
     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
     static constexpr unsigned kVertexRing = 4;
     HostBuffer vertex_ring_[kVertexRing];
+    HostBuffer index_ring_[kVertexRing];
+    bool batch_strips_ = false;
     unsigned ring_next_ = 0;
-    std::vector<float> staging_;  // vertex data in the shader's layout
     std::string error_;
 };
 
