@@ -38,3 +38,7 @@ foreach(target dream_render_probe dream_ios_boot_check)
     MACOSX_BUNDLE FALSE RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/check")
 endforeach()
 add_custom_target(ios_check DEPENDS dream_render_probe dream_ios_boot_check)
+
+enable_language(OBJCXX)
+add_subdirectory(app)
+add_dependencies(ios_check ArmyEngine)

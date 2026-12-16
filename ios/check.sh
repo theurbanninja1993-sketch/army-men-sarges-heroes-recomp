@@ -48,3 +48,24 @@ for name in dream_render_probe dream_ios_boot_check; do
   grep -E '[[:space:]]T[[:space:]]+_vkGetInstanceProcAddr$' "$name.symbols"
 done
 echo "Both ARM64 iOS binaries linked with MoltenVK. No game data, signing or execution."
+
+engine=engine/check/ArmyEngine
+test "$(xcrun lipo -archs "$engine")" = arm64
+xcrun vtool -show-build "$engine" | grep -Eiq 'platform[[:space:]]+ios[[:space:]]*$'
+xcrun otool -D "$engine" | grep -Fx '@rpath/ArmyEngine.framework/ArmyEngine'
+xcrun nm -gU "$engine" > engine.exports
+grep -E ' T _army_ios_run$' engine.exports
+grep -E ' T _vkGetInstanceProcAddr$' engine.exports
+grep -F '__ZN5dream3sh418register_functions' engine.exports
+if grep -q '__ZN5dream3gen' engine.exports; then
+  echo 'Unexpected translated unit in the generic runtime' >&2
+  exit 1
+fi
+if [[ -n "${IOS_ENGINE_OUT:-}" ]]; then
+  mkdir -p "$IOS_ENGINE_OUT"
+  cp "$engine" "$IOS_ENGINE_OUT/ArmyEngine"
+  cp MoltenVK/LICENSE "$IOS_ENGINE_OUT/MoltenVK.txt"
+  cp SDL3-3.4.18/LICENSE.txt "$IOS_ENGINE_OUT/SDL.txt"
+  git -C "$here" rev-parse HEAD > "$IOS_ENGINE_OUT/revision.txt"
+  shasum -a 256 "$IOS_ENGINE_OUT/ArmyEngine"
+fi
