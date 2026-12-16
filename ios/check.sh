@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/dreamcomp-ios.XXXXXXXX")
+cd "$work"
+echo "Building in $work"
+xcodebuild -version
+xcrun --sdk iphoneos --show-sdk-version
+glslc --version
+
+fetch() {
+  curl -fLsS --retry 3 "$1" -o "$2"
+  echo "$3  $2" | shasum -a 256 -c -
+  tar xf "$2"
+}
+fetch https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz \
+  SDL3.tar.gz 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+fetch https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar \
+  MoltenVK-ios.tar b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1
+
+flags=(-G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
+       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
+       -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
+cmake -S SDL3-3.4.18 -B sdl-build "${flags[@]}" \
+  -DCMAKE_INSTALL_PREFIX="$work/sdl" -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+  -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_INSTALL=ON -DSDL_VULKAN=ON
+cmake --build sdl-build --parallel 3
+cmake --install sdl-build
+sdl_config=$(find "$work/sdl" -name SDL3Config.cmake -print -quit)
+test -f "$sdl_config"
+mvk="$work/MoltenVK/MoltenVK"
+cmake -S "$here" -B engine "${flags[@]}" \
+  -DSDL3_DIR="$(dirname "$sdl_config")" -DDREAM_GLSLC="$(command -v glslc)" \
+  -DVulkan_INCLUDE_DIR="$mvk/include" \
+  -DVulkan_LIBRARY="$mvk/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a"
+cmake --build engine --target ios_check --parallel 3 -- -k 6
+
+for name in dream_render_probe dream_ios_boot_check; do
+  file="engine/check/$name"
+  xcrun lipo -verify_arch arm64 "$file"
+  xcrun vtool -show-build "$file" | tee "$name.platform"
+  grep -Eq 'platform[[:space:]]+IOS$' "$name.platform"
+  xcrun otool -L "$file"
+  xcrun nm -gU "$file" > "$name.symbols"
+  grep -E ' T _vkGetInstanceProcAddr$' "$name.symbols"
+done
+echo "Both ARM64 iOS binaries linked with MoltenVK. No game data, signing or execution."
