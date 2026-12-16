@@ -23,9 +23,11 @@
 namespace {
 float pending_x = 0, pending_y = 0;
 float sensitivity = 0.12f, aim_sensitivity = 0.12f;
+ArmyFacing modern_facing = ArmyFacing::FireToView;
 struct ControllerInput {
     bool modern = false;
     bool free_view = false;
+    bool aim_held = false;
     ArmyMove move{};
     std::uint32_t camera = 0;
     std::uint64_t seen = 0;
@@ -37,6 +39,7 @@ std::array<ControllerInput, 4> controllers;
 void clear_stick(ControllerInput& input, bool reset_view = true) {
     if (reset_view) { input.free_view = false; input.camera = 0; }
     input.move = {};
+    input.aim_held = false;
     input.stick_x = input.stick_y = input.pending_x = input.pending_y = 0;
 }
 int camera_player(dream::Memory& memory, std::uint32_t camera) {
@@ -114,7 +117,8 @@ bool valid_angles(std::uint32_t angles) {
 
 void record_move(unsigned player, ArmyMove move) {
     auto& in = controllers[player];
-    if (!move.moving() && !move.aligned()) return;
+    if (!move.moving() && !move.firing && !move.aiming) return;
+    const bool enter_aim = move.aiming && !in.aim_held && !in.move.aiming;
     in.free_view = true;
     in.move = move;
     if (!active_memory || !in.camera || frame - in.seen > 3) return;
@@ -123,10 +127,24 @@ void record_move(unsigned player, ArmyMove move) {
         m.read32(in.camera + 0x64) != 1 ||
         (m.read32(in.camera + 0xdc) & 0x1fffffffu) != army::layout::follow_camera) return;
     const auto angles = m.read32(in.camera + 0xa4);
-    if (valid_angles(angles)) set_heading(m, angles, wrap(in.view_yaw + move.offset()));
+    if (!valid_angles(angles)) return;
+    // Capture the heading before the native aim transition changes it.
+    // Repeating this while held would fight right-stick or mouse motion.
+    if (enter_aim && move.facing == ArmyFacing::AimToSarge) {
+        const float heading = dreamcomp::read_f32(m, angles + 4);
+        if (std::isfinite(heading)) {
+            in.view_yaw = wrap(heading);
+            dreamcomp::write_f32(m, in.camera + 0x10, in.view_yaw);
+        }
+    }
+    if (move.moving() || move.aligned())
+        set_heading(m, angles, wrap(in.view_yaw + move.offset()));
 }
 
 void refresh_settings(dreamcomp::Settings& settings) {
+    const auto facing = settings.get("modern_facing", "fire_view");
+    modern_facing = facing == "aim_view" ? ArmyFacing::AimToView :
+                    facing == "aim_sarge" ? ArmyFacing::AimToSarge : ArmyFacing::FireToView;
 #if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
     const bool touch_mode = settings.get("touch_mode", "classic") == "modern";
     if (modern_touch != touch_mode) clear_stick(controllers[0]);
@@ -172,7 +190,7 @@ struct MouseCamera final : dream::host::Extension {
         }
         if (physical.aiming) logical = army_aim_keyboard(physical);
         else logical.controls = physical.controls;
-        record_move(0, army_free_move(logical));
+        record_move(0, army_free_move(logical, modern_facing));
         return true;
     }
     bool map_controller(const dream::render::GamepadSample& physical,
@@ -183,7 +201,7 @@ struct MouseCamera final : dream::host::Extension {
                                dream::render::GamepadSample& logical) override {
         if (!controller_camera_enabled_player(player) || !gameplay_input) return false;
         ArmyMove move;
-        logical = army_modern_controls(physical, &move);
+        logical = army_modern_controls(physical, &move, modern_facing);
         record_move(player, move);
         return true;
     }
@@ -233,6 +251,7 @@ struct MouseCamera final : dream::host::Extension {
         native_menu_blocked = sys.memory.read8(army::layout::menu_inhibit) != 0;
         for (unsigned player = 0; player < controllers.size(); ++player) {
             auto& input = controllers[player];
+            input.aim_held = input.move.aiming;
             input.move = {};
             // Legacy diagnostic remains player one; numbered variants exercise other players.
             const auto key = "ARMY_TEST_STICK_P" + std::to_string(player + 1);
@@ -282,7 +301,7 @@ dream::render::GamepadSample army::mobile::map_touch(const dream::render::Gamepa
         return raw;
     }
     ArmyMove move;
-    auto logical = army_modern_controls(raw, &move);
+    auto logical = army_modern_controls(raw, &move, modern_facing);
     record_move(0, move);
     return logical;
 }

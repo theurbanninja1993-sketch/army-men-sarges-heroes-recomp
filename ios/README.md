@@ -18,10 +18,12 @@ game's own pause menu. The separate settings panel pauses the game.
   hides the touch pad while a controller is connected. Tap once to reveal
   the gear when it fades. On supports touch and a controller together.
   Modern moves relative to the view with the left stick. The right stick
-  orbits independently. Sarge faces the direction of travel until you
-  fire (RT) or aim (LT), when he faces the camera's direction. Move
-  sideways while firing to strafe. While aiming, RB quick-zooms and
-  D-pad up/down adjusts scoped zoom.
+  orbits independently. Modern facing applies to both Modern layouts.
+  **1 · Aim to view** fires where Sarge faces and turns him to the view
+  when you aim. **2 · Fire to view** (default) faces the view when firing
+  or aiming and strafes while firing sideways. **3 · Aim to Sarge** fires
+  where Sarge faces and turns the camera to his heading when you aim.
+  While aiming, RB quick-zooms and D-pad up/down adjusts scoped zoom.
 - Edit touch layout lets you drag the sticks, buttons, D-pad and gear.
   Move toolbar changes its position. Reset affects just the current layout.
   Classic and Modern each have a separate compact and wide layout. Tap

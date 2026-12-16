@@ -20,7 +20,7 @@ static NSString *readValue(NSString *key, NSString *fallback) {
 }
 static Prefs *preferences() {
     Prefs *values = [@{@"touch_controls":@"auto", @"touch_mode":@"classic", @"controller_mode":@"modern",
-        @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
+        @"modern_facing":@"fire_view", @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
         @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true",
         @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display",
         @"touch_layout_modern_compact":@"default", @"touch_layout_modern_wide":@"default",
@@ -180,6 +180,8 @@ static UIStackView *bar(NSArray<UIView *> *items) {
         case 0:
             [self add:@"touch_controls" name:@"Touch controls" options:@"auto|on|off" labels:@"Auto|On|Off"];
             [self add:@"touch_mode" name:@"Touch layout" options:@"classic|modern" labels:@"Classic|Modern"];
+            [self add:@"modern_facing" name:@"Modern facing" options:@"aim_view|fire_view|aim_sarge"
+                labels:@"1 · Aim to view|2 · Fire to view|3 · Aim to Sarge"];
             [self add:@"edit" name:@"Edit touch layout" options:@"" labels:@"Move buttons"];
             [self percent:@"touch_opacity" name:@"Touch opacity" from:20 to:100];
             [self percent:@"touch_size" name:@"Touch size" from:80 to:115];
@@ -245,6 +247,15 @@ static UIStackView *bar(NSArray<UIView *> *items) {
         style.baseForegroundColor = i==_focus ? accent() : UIColor.whiteColor;
         value.configuration = style;
         line.backgroundColor = [UIColor colorWithWhite:1 alpha:i==_focus?.125:.035];
+    }
+    if (_tabs.selectedSegmentIndex == 0) {
+        _hint.text = @"L1 / R1   Tabs      •      D-pad   Adjust      •      Start   Apply";
+        if (_focus < (NSInteger)_rows.count && [_rows[_focus][0] isEqualToString:@"modern_facing"]) {
+            NSString *style = _draft[@"modern_facing"];
+            _hint.text = [style isEqualToString:@"aim_sarge"] ? @"Fire where Sarge faces. Aim turns the camera to follow him." :
+                [style isEqualToString:@"aim_view"] ? @"Fire where Sarge faces. Aim turns him toward the view." :
+                @"Firing or aiming turns Sarge toward the view.";
+        }
     }
     for (int j=0;j<3;++j) {
         UIView *v = _footer.arrangedSubviews[j];
