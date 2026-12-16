@@ -2880,7 +2880,8 @@ int main(int argc, char** argv) {
 #ifdef DREAM_IOS_PANEL
             live->performance.sample(sys.spg.frames(), live->scale_,
                                      sys.memory.read32(army::layout::mission_phase),
-                                     live->decoded_frames, live->pacing, guest_end, vblank_at);
+                                     live->decoded_frames, live->pacing, live->window,
+                                     guest_end, vblank_at);
 #endif
         };
     }

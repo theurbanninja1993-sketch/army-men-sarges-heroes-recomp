@@ -22,7 +22,7 @@ static Prefs *preferences() {
     Prefs *values = [@{@"touch_controls":@"auto", @"touch_mode":@"classic", @"controller_mode":@"modern",
         @"modern_facing":@"aim_view", @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
         @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true", @"ios_batch_geometry":@"true",
-        @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display",
+        @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display", @"ios_async_present":@"true",
         @"touch_layout_modern_compact":@"default", @"touch_layout_modern_wide":@"default",
         @"touch_layout_classic_compact":@"default", @"touch_layout_classic_wide":@"default"} mutableCopy];
     for (NSString *key in values.allKeys) values[key] = readValue(key,values[key]);
@@ -203,7 +203,8 @@ static UIStackView *bar(NSArray<UIView *> *items) {
         case 3:
             [self add:@"fps" name:@"Frame rate" options:@"60|auto|120" labels:@"60|Auto|120"];
             [self add:@"frame_timing" name:@"Frame timing" options:@"display|exact" labels:@"Match display|Exact 59.94 Hz"];
-            _hint.text = @"Timing and frame rate changes take effect the next time you start the game.";
+            [self add:@"ios_async_present" name:@"Async presentation" options:@"true|false" labels:@"On|Off"];
+            _hint.text = @"Changes here take effect the next time you start the game from Play.";
             break;
     }
     [_items removeFromSuperview];

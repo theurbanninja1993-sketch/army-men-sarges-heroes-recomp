@@ -21,6 +21,7 @@ struct Performance {
         Clock::time_point at{};
         U tick = 0, cpu = 0, render = 0, decode = 0, offscreen = 0, window = 0;
         U disc = 0, queue = 0;
+        U acquire = 0, submit = 0, flip = 0;
         U textures = 0, pipelines = 0, decoded = 0, underruns = 0, dropped = 0;
     } prev;
     struct Interval {
@@ -28,6 +29,8 @@ struct Performance {
         U vertices = 0, polygons = 0, draws = 0, peak = 0, logo_ticks = 0;
         U calls = 0;
         double guest_ms = 0, hook_ms = 0, input_ms = 0, pace_ms = 0, disc_ms = 0, queue_ms = 0;
+        double acquire_ms = 0, submit_ms = 0, flip_ms = 0;
+        double offscreen_ms = 0, window_ms = 0;
         Snapshot base;
         double wall = 0, present = 0;
         U worst = 0;
@@ -61,7 +64,10 @@ struct Performance {
                     "audio=%d underruns=%llu dropped=%llu worst_tick=%llu worst_ms=%.2f "
                     "worst_cpu=%.2f worst_render=%.2f worst_present=%.2f worst_wait=%.2f "
                     "strip_calls=%llu worst_guest=%.2f worst_hook=%.2f worst_input=%.2f "
-                    "worst_pace=%.2f worst_disc=%.2f worst_queue=%.2f\n",
+                    "worst_pace=%.2f worst_disc=%.2f worst_queue=%.2f "
+                    "acquire_ms=%.2f submit_ms=%.2f flip_ms=%.2f "
+                    "worst_acquire=%.2f worst_submit=%.2f worst_flip=%.2f "
+                    "worst_offscreen=%.2f worst_window=%.2f\n",
                     z.tick,b.count,b.scale,b.phase,b.logo_ticks,n*1000./b.wall,
                     static_cast<double>(b.times[(b.count*95-1)/100]),b.late,b.severe,
                     z.cpu && a.cpu ? ms(z.cpu,a.cpu)/n : -1.,ms(z.render,a.render)/n,b.present/n,
@@ -70,7 +76,9 @@ struct Performance {
                     b.peak,z.decoded-a.decoded,audio && audio->is_open() ? 1:0,
                     z.underruns-a.underruns,z.dropped-a.dropped,b.worst,b.max_ms,b.cpu_ms,
                     b.render_ms,b.present_ms,b.wait_ms,
-                    b.calls,b.guest_ms,b.hook_ms,b.input_ms,b.pace_ms,b.disc_ms,b.queue_ms);
+                    b.calls,b.guest_ms,b.hook_ms,b.input_ms,b.pace_ms,b.disc_ms,b.queue_ms,
+                    ms(z.acquire,a.acquire)/n,ms(z.submit,a.submit)/n,ms(z.flip,a.flip)/n,
+                    b.acquire_ms,b.submit_ms,b.flip_ms,b.offscreen_ms,b.window_ms);
         part = {};
     }
     void boundary() {
@@ -78,15 +86,16 @@ struct Performance {
         prev = {};
         vertices = polygons = peak = draws = calls = logo_poll = 0;
     }
-    template<class Pacing>
-    void sample(U tick, unsigned scale, unsigned phase, U decoded, const Pacing& p,
+    template<class Pacing, class Window>
+    void sample(U tick, unsigned scale, unsigned phase, U decoded, const Pacing& p, const Window& window,
                 Clock::time_point guest_end, Clock::time_point hooks_end) {
         Snapshot now{p.last,tick,p.last_cpu_ns,p.last_render_ns,p.last_decode_ns,
                      p.last_offscreen_wait_ns,p.last_window_wait_ns,
 #ifdef DREAM_IOS_FAST
                      dream::gdrom::chd_read_ns,audio ? audio->queue_ns : 0,
+                     window.acquire_ns,window.submit_ns,window.present_ns,
 #else
-                     0,0,
+                     0,0,0,0,0,
 #endif
                      p.last_textures,
                      p.last_pipelines,decoded,audio ? audio->underruns : 0,
@@ -119,7 +128,12 @@ struct Performance {
                 b.worst=tick; b.max_ms=dt; b.present_ms=p.present_ms;
                 b.cpu_ms=now.cpu && prev.cpu ? ms(now.cpu,prev.cpu) : -1.;
                 b.render_ms=ms(now.render,prev.render);
-                b.wait_ms=ms(now.offscreen,prev.offscreen)+ms(now.window,prev.window);
+                b.offscreen_ms=ms(now.offscreen,prev.offscreen);
+                b.window_ms=ms(now.window,prev.window);
+                b.wait_ms=b.offscreen_ms+b.window_ms;
+                b.acquire_ms=ms(now.acquire,prev.acquire);
+                b.submit_ms=ms(now.submit,prev.submit);
+                b.flip_ms=ms(now.flip,prev.flip);
             }
         } else flush();
         prev = now;

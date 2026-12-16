@@ -58,6 +58,10 @@ class Window {
 public:
     // Cumulative host wall time inside Vulkan fence waits (not GPU execution time).
     std::uint64_t fence_wait_ns = 0;
+#ifdef DREAM_IOS_FAST
+    // Cumulative wall times on the caller. The driver's worker and GPU can overlap these.
+    std::uint64_t acquire_ns = 0, submit_ns = 0, present_ns = 0;
+#endif
     Window() = default;
     ~Window();
     Window(const Window&) = delete;

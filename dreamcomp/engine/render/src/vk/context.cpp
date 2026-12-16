@@ -2,6 +2,7 @@
 #include "dream/render/vk/context.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -71,11 +72,41 @@ bool Context::create(const std::vector<const char*>& surface_extensions, bool wa
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.flags = flags;
     ici.pApplicationInfo = &app;
+#if defined(DREAM_IOS_FAST) && defined(VK_EXT_layer_settings)
+    // MoltenVK normally encodes queue submissions and presents on the calling
+    // thread. Use its serial dispatch queue so the guest can start the next
+    // tick while Metal waits for a drawable. The instance owns this choice,
+    // so switching it at Play does not depend on the driver's environment cache.
+    const char* request = std::getenv("DREAM_IOS_ASYNC_PRESENT");
+    const bool async = request && std::strcmp(request, "1") == 0;
+    const VkBool32 synchronous = async ? VK_FALSE : VK_TRUE;
+    const VkLayerSettingEXT setting{"MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",
+                                    VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronous};
+    const VkLayerSettingsCreateInfoEXT settings{
+        VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &setting};
+    if (request && has_extension(available, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+        ici.pNext = &settings;
+    }
+#endif
     ici.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
     ici.ppEnabledExtensionNames = extensions.data();
     ici.enabledLayerCount = static_cast<std::uint32_t>(layers.size());
     ici.ppEnabledLayerNames = layers.data();
-    if (vkCreateInstance(&ici, nullptr, &instance_) != VK_SUCCESS) {
+    auto result = vkCreateInstance(&ici, nullptr, &instance_);
+#if defined(DREAM_IOS_FAST) && defined(VK_EXT_layer_settings)
+    if (result != VK_SUCCESS && ici.pNext == &settings) {
+        std::fprintf(stderr, "iOS: layer settings rejected (%d), trying driver defaults\n",
+                     static_cast<int>(result));
+        ici.pNext = nullptr;
+        --ici.enabledExtensionCount;
+        result = vkCreateInstance(&ici, nullptr, &instance_);
+    }
+    if (request && result == VK_SUCCESS)
+        std::fprintf(stderr, "iOS: queue submission %s\n",
+                     ici.pNext != &settings ? "driver default" : async ? "async" : "sync");
+#endif
+    if (result != VK_SUCCESS) {
         error_ = "vkCreateInstance failed (no Vulkan driver?)";
         return false;
     }

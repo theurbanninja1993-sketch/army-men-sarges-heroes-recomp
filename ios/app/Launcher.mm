@@ -199,6 +199,8 @@ static int runGame(BOOL pal, int width, int height) {
     dreamcomp::Settings saved;
     saved.load(data + "/settings.ini");
     // Pipelines and vertex bindings must use the same layout for the entire session.
+    const bool async = saved.get("ios_async_present", "true") != "false";
+    setenv("DREAM_IOS_ASYNC_PRESENT", async ? "1" : "0", 1);
     const bool batch = saved.get("ios_batch_geometry", "true") != "false";
     setenv("DREAM_BATCH_STRIPS", batch ? "1" : "0", 1);
     fprintf(stderr, "iOS: geometry batching %s\n", batch ? "on" : "off");

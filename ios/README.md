@@ -57,6 +57,27 @@ finish the log and Share log before starting another game.
   interval in each sample. Audio underruns and dropped samples are deltas.
   The log stays on the device until shared or copied over USB.
 
+## Build 11 presentation test
+
+General → Async presentation defaults to On. Apply and return to Play, then
+start the game again. MoltenVK processes graphics submissions and presents
+on its serial dispatch queue. Off restores the synchronous path. Both modes
+use FIFO display sync, the existing fences, the same image filters and the
+selected resolution. The log reports the requested queue mode for the new
+instance, or the driver default if layer settings were unavailable.
+
+Keep Batch geometry on for both runs. Compare the same Level 1 opening at
+3×. The Build 10 slowdown fell about 10–13 seconds before the objectives.
+Compare guest ticks, late ticks, audio and fence waits across that whole
+section. A shorter presentation call can move the wait into the next render.
+
+- `acquire_ms`, `submit_ms` and `flip_ms` are mean times per guest tick in
+  image acquisition, window command submission and queue presentation.
+  They measure the calling thread and can overlap work on other threads.
+- `worst_acquire`, `worst_submit` and `worst_flip` break down the same
+  slowest tick as `worst_present`. `worst_window` is the window fence wait.
+  `worst_offscreen` is the separate fence wait inside scene rendering.
+
 ## Build 10 rendering test
 
 Graphics → Batch geometry defaults to On for both regions. It groups consecutive

@@ -946,8 +946,15 @@ bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     vkWaitForFences(ctx_.device(), 1, &fences_[frame_], VK_TRUE, UINT64_MAX);
     fence_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - wait_start).count();
+#ifdef DREAM_IOS_FAST
+    const auto acquire_start = std::chrono::steady_clock::now();
+#endif
     const VkResult r = vkAcquireNextImageKHR(ctx_.device(), swapchain_, UINT64_MAX,
                                              acquired_[frame_], VK_NULL_HANDLE, &image_index);
+#ifdef DREAM_IOS_FAST
+    acquire_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - acquire_start).count();
+#endif
     // SUBOPTIMAL still acquired the image and will signal the semaphore: carry on with this frame
     // (vkQueuePresentKHR reports it again and the swapchain is rebuilt then). Returning here left
     // the semaphore signalled with nobody waiting, and its next use was a validation error.
@@ -1002,7 +1009,14 @@ bool Window::end_frame(std::uint32_t image_index) {
     si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 1;
     si.pSignalSemaphores = &rendered_[image_index % kMaxSwapchainImages];
+#ifdef DREAM_IOS_FAST
+    const auto submit_start = std::chrono::steady_clock::now();
+#endif
     vkQueueSubmit(ctx_.queue(), 1, &si, fences_[frame_]);
+#ifdef DREAM_IOS_FAST
+    const auto submit_end = std::chrono::steady_clock::now();
+    submit_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(submit_end - submit_start).count();
+#endif
 
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -1012,6 +1026,10 @@ bool Window::end_frame(std::uint32_t image_index) {
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &image_index;
     const VkResult r = vkQueuePresentKHR(ctx_.queue(), &pi);
+#ifdef DREAM_IOS_FAST
+    present_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - submit_end).count();
+#endif
     last_presented_ = image_index;
     frame_ = (frame_ + 1) % kFramesInFlight;
     return r == VK_SUCCESS;
