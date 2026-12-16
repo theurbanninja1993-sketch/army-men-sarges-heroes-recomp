@@ -67,3 +67,10 @@ capture-*.vram.regs
 *.tar.gz
 *.tar.xz
 CMakeUserPresets.json
+
+# Device builds and personal signing material
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+*.xcarchive/
