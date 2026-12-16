@@ -44,6 +44,8 @@ int main(int argc, char** argv) {
             m.write32(camera(p)+0x64,1);
             m.write32(camera(p)+0xdc,army::layout::follow_camera);
             m.write32(camera(p)+0xa4,angles(p));
+            m.write32(angles(p)-0x18+0x88,1);
+            m.write32(angles(p)-0x18+0x30,6);
             dreamcomp::write_f32(m, camera(p)+0x10,10.f*(p+1));
             dreamcomp::write_f32(m, camera(p)+0xa8,10.f);
             dreamcomp::write_f32(m, angles(p)+4,10.f*(p+1));
@@ -156,6 +158,54 @@ int main(int argc, char** argv) {
         extension->map_keyboard(keys,mapped);
         dream::gen::dream_hook_entry_camera_update(sys.ctx,m);
         check(view()>expected+2 && heading()==view(),"look remains free while aiming");
+    }
+    // Recorded Level 1 states. The follow camera stays in mode 1 throughout.
+    for (std::string style : {"aim_view","aim_sarge","fire_view"}) {
+        settings.set("modern_facing",style);
+        init();
+        extension->on_vblank(sys);
+        for (unsigned player : {1u,0u}) {
+            sys.ctx.r[4]=camera(player);
+            dream::gen::dream_hook_entry_camera_update(sys.ctx,m);
+        }
+        const auto sarge=angles(0)-0x18;
+        m.write32(sarge+0x88,9);
+        dream::render::GamepadSample pad{};
+        pad.controls[unsigned(C::StickLeft)]=.6f;
+        pad.controls[unsigned(C::StickDown)]=.8f;
+        extension->map_controller(pad,mapped);
+        check(mapped.controls[unsigned(C::StickUp)]==1,"equipping alone keeps 360 movement");
+        const auto before=dreamcomp::read_f32(m,angles(0)+4);
+        pad.controls[unsigned(C::RightTrigger)]=1;
+        extension->map_controller(pad,mapped);
+        check(dreamcomp::read_f32(m,angles(0)+4)==(style=="fire_view"?10.f:before),
+              "first frame of marker input respects firing style");
+        for (unsigned action : {23u,24u,25u}) {
+            extension->on_vblank(sys);
+            m.write32(sarge+0x30,action);
+            dreamcomp::write_f32(m,angles(0)+4,37.f);
+            pad.controls[unsigned(C::RightTrigger)]=action==25?0.f:1.f;
+            extension->map_controller(pad,mapped);
+            check(mapped.controls[unsigned(C::StickLeft)]==.6f && mapped.controls[unsigned(C::StickDown)]==.8f &&
+                  mapped.controls[unsigned(C::StickUp)]==0 && mapped.controls[unsigned(C::RightTrigger)]==0 &&
+                  mapped.controls[unsigned(C::X)]==pad.controls[unsigned(C::RightTrigger)],"marker preserves both axes and modern buttons");
+            keys={};
+            keys.controls[unsigned(C::StickRight)]=keys.controls[unsigned(C::StickUp)]=1;
+            keys.controls[unsigned(C::X)]=pad.controls[unsigned(C::RightTrigger)];
+            check(extension->map_keyboard(keys,mapped) && mapped.controls==keys.controls,"WASD passes through for marker");
+            check(!dream::gen::dream_hook_entry_camera_update(sys.ctx,m) &&
+                  dreamcomp::read_f32(m,angles(0)+4)==37.f,"marker follows native turn without a heading snap");
+            sys.ctx.r[4]=sarge;
+            check(!dream::gen::dream_hook_entry_movement_heading(sys.ctx,m),"marker skips free movement steering");
+            sys.ctx.r[4]=camera(0);
+            extension->map_controller_player(1,pad,mapped);
+            check(mapped.controls[unsigned(C::StickUp)]==1 || mapped.controls[unsigned(C::RightTrigger)]==1,
+                  "player one's marker leaves player two independent");
+        }
+        m.write32(sarge+0x30,6);
+        extension->map_controller(pad,mapped);
+        check(mapped.controls[unsigned(C::StickUp)]==1 && mapped.controls[unsigned(C::StickDown)]==0,
+              "360 movement resumes after release");
     }
     settings.set("modern_facing","fire_view");
     // Mode changes, per-player release, and pause cannot leak another player's input.

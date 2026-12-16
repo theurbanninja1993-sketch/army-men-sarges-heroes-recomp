@@ -50,7 +50,7 @@ inline ArmyMove army_free_move(dream::render::GamepadSample& pad,
 // Keyboard/mouse input is merged separately by the host.
 inline dream::render::GamepadSample army_modern_controls(
     const dream::render::GamepadSample& physical, ArmyMove* motion = nullptr,
-    ArmyFacing facing = ArmyFacing::AimToView) {
+    ArmyFacing facing = ArmyFacing::AimToView, bool native_marker = false) {
     using dream::render::PadControl;
     auto result = physical;
     const auto input = [&](PadControl c) { return physical.controls[static_cast<unsigned>(c)]; };
@@ -65,7 +65,7 @@ inline dream::render::GamepadSample army_modern_controls(
         set(PadControl::Up, 0);
         set(PadControl::Down, 0);
     }
-    const auto move = army_free_move(result, facing);
+    const auto move = native_marker ? ArmyMove{} : army_free_move(result, facing);
     if (motion) *motion = move;
     return result;
 }

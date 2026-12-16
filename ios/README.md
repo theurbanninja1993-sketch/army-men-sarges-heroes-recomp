@@ -1,6 +1,14 @@
-# iOS prototype
+# iOS and iPadOS
 
-This experiment targets physical ARM64 devices running iOS or iPadOS 16 or
+The v0.1.8 release provides an unsigned IPA for personal signing and sideloading.
+Use your own Apple signing identity. To update, use the same identity and bundle
+identifier and install over the existing app. Back up your cards before updating.
+This is an early mobile release. Testing has focused on iPad, USA gameplay and a
+limited selection of missions. Other devices, PAL and long sessions need feedback.
+Modern controls pass the original stick directions through during grenade aiming.
+
+
+The app targets physical ARM64 devices running iOS or iPadOS 16 or
 later. Import a USA or European CHD through Files. The launcher checks the
 boot file and the two additional European executables before replacing an
 import. Both regions can stay installed. Choose a region and tap Play or
@@ -174,7 +182,7 @@ python3 ios/package.py build-ios/runtime build-ios/guest build-ios/ArmyMen.ipa
 
 The guest compiler only uses the freestanding subset of the runtime headers.
 The packager links the translated objects and the downloaded framework,
-then checks the IPA structure and CRCs. Keep the local translation, objects,
-IPA and disc private. The app still needs personal signing and provisioning
+then checks the IPA structure and CRCs. Keep the local translation, objects, signed app and disc private.
+Only distribute the audited unsigned IPA. The app still needs personal signing and provisioning
 before it can run on a device. The build checks do not exercise runtime
 graphics, sound, saving or controller input.

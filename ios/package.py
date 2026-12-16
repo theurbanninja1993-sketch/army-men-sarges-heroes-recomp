@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTIFIER = "org.dreamcomp.armymensh"
-VERSION = "0.1.0"
+VERSION = "0.1.8"
 
 
 def plist(folder, name, framework=False):
@@ -18,7 +18,7 @@ def plist(folder, name, framework=False):
                   CFBundleIdentifier=IDENTIFIER + (".engine" if framework else ""),
                   CFBundleName=name, CFBundleInfoDictionaryVersion="6.0",
                   CFBundlePackageType="FMWK" if framework else "APPL",
-                  CFBundleShortVersionString=VERSION, CFBundleVersion="12",
+                  CFBundleShortVersionString=VERSION, CFBundleVersion="13",
                   CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="16.0",
                   UIDeviceFamily=[1, 2], DTPlatformName="iphoneos")
     if not framework:

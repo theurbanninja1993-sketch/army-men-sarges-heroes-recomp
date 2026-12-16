@@ -141,6 +141,43 @@ void record_move(unsigned player, ArmyMove move) {
         set_heading(m, angles, wrap(in.view_yaw + move.offset()));
 }
 
+// Both regions keep the follow camera during the grenade sequence. The
+// game consumes the stick as turn and range here, including during release.
+bool grenade_sequence(dream::Memory& m, std::uint32_t angles, bool pressing = false) {
+    const auto address = angles & 0x1fffffffu;
+    if (address < 0x0c000018 || address > 0x0cffff8c) return false;
+    const auto actor = angles - 0x18;
+    if (m.read32(actor + 0x88) != 9) return false;
+    const auto action = m.read32(actor + 0x30);
+    return pressing || (action >= 23 && action <= 25);
+}
+
+bool native_marker_input(unsigned player, bool pressing) {
+    auto& in = controllers[player];
+    if (!active_memory || !in.camera || frame - in.seen > 3) return false;
+    auto& m = *active_memory;
+    if (camera_player(m, in.camera) != static_cast<int>(player) ||
+        m.read32(in.camera + 0x64) != 1 ||
+        (m.read32(in.camera + 0xdc) & 0x1fffffffu) != army::layout::follow_camera) return false;
+    const auto angles = m.read32(in.camera + 0xa4);
+    if (!grenade_sequence(m, angles, pressing)) return false;
+    // Handle simultaneous fire + direction before the guest starts raising
+    // the marker. Fire-to-view aligns once, then native turning owns yaw.
+    if (pressing && modern_facing == ArmyFacing::FireToView && !grenade_sequence(m, angles))
+        set_heading(m, angles, in.view_yaw);
+    in.free_view = false;
+    in.move = {};
+    return true;
+}
+
+dream::render::GamepadSample map_modern_pad(unsigned player, const dream::render::GamepadSample& physical) {
+    const bool fire = physical.controls[static_cast<unsigned>(dream::render::PadControl::RightTrigger)] > 0;
+    ArmyMove move;
+    auto logical = army_modern_controls(physical, &move, modern_facing, native_marker_input(player, fire));
+    record_move(player, move);
+    return logical;
+}
+
 void refresh_settings(dreamcomp::Settings& settings) {
     const auto facing = settings.get("modern_facing", "aim_view");
     modern_facing = facing == "fire_view" ? ArmyFacing::FireToView :
@@ -188,6 +225,11 @@ struct MouseCamera final : dream::host::Extension {
             logical = army_aim_keyboard(physical);
             return true;
         }
+        const bool fire = physical.controls[static_cast<unsigned>(dream::render::PadControl::X)] > 0;
+        if (native_marker_input(0, fire)) {
+            logical.controls = physical.controls;
+            return true;
+        }
         if (physical.aiming) logical = army_aim_keyboard(physical);
         else logical.controls = physical.controls;
         record_move(0, army_free_move(logical, modern_facing));
@@ -200,9 +242,7 @@ struct MouseCamera final : dream::host::Extension {
     bool map_controller_player(unsigned player, const dream::render::GamepadSample& physical,
                                dream::render::GamepadSample& logical) override {
         if (!controller_camera_enabled_player(player) || !gameplay_input) return false;
-        ArmyMove move;
-        logical = army_modern_controls(physical, &move, modern_facing);
-        record_move(player, move);
+        logical = map_modern_pad(player, physical);
         return true;
     }
     void on_controller_camera(float x, float y, bool active) override {
@@ -300,10 +340,7 @@ dream::render::GamepadSample army::mobile::map_touch(const dream::render::Gamepa
         if (army::mobile::current.active) controllers[0].free_view = false;
         return raw;
     }
-    ArmyMove move;
-    auto logical = army_modern_controls(raw, &move, modern_facing);
-    record_move(0, move);
-    return logical;
+    return map_modern_pad(0, raw);
 }
 #endif
 
@@ -340,6 +377,10 @@ DC_HOOK_ENTRY(camera_update) {
     }
     const float current_view = dreamcomp::read_f32(m, camera + 0x10);
     if (!std::isfinite(current_view)) return false;
+    // Mouse and right-stick events can re-enable free view after pad polling.
+    // Let their deltas turn the native camera along with the marker instead.
+    if (mode == 1 && input.free_view && grenade_sequence(m, m.read32(camera + 0xa4)))
+        input.free_view = false;
     if (!input.free_view || input.camera != camera || frame - input.seen > 4)
         input.view_yaw = current_view;
     input.camera = camera;
