@@ -36,7 +36,7 @@ static Finger finger(UITouch *touch) { return reinterpret_cast<Finger>((__bridge
     NSString *mode = _prefs[@"touch_controls"] ?: @"auto";
     _show = editing || [mode isEqualToString:@"on"] ||
         ([mode isEqualToString:@"auto"] && !GCController.controllers.count);
-    _modern = [_prefs[@"controller_mode"] isEqualToString:@"modern"];
+    _modern = [_prefs[@"touch_mode"] isEqualToString:@"modern"];
     _controlOpacity = editing ? .85 : std::clamp(_prefs[@"touch_opacity"].doubleValue/100., .2, 1.);
     self.multipleTouchEnabled = YES;
     [self rebuild];

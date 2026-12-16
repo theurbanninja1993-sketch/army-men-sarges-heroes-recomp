@@ -842,9 +842,7 @@ struct Live {
         using namespace army::mobile;
         dream::render::GamepadSample virtual_pad;
         if (player == 0 && current.active && !paused) {
-            virtual_pad = current.pad;
-            if (window.controller_map_player)
-                window.controller_map_player(0, current.pad, virtual_pad);
+            virtual_pad = map_touch(current.pad);
         }
         auto pad_value = [&](PadControl c) {
             return std::max(window.pad_value(player, c), virtual_pad.controls[static_cast<unsigned>(c)]);

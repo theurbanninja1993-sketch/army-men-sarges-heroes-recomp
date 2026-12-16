@@ -19,7 +19,7 @@ static NSString *readValue(NSString *key, NSString *fallback) {
     return [NSString stringWithUTF8String:s.c_str()] ?: fallback;
 }
 static Prefs *preferences() {
-    Prefs *values = [@{@"touch_controls":@"auto", @"controller_mode":@"modern",
+    Prefs *values = [@{@"touch_controls":@"auto", @"touch_mode":@"classic", @"controller_mode":@"modern",
         @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
         @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true",
         @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display",
@@ -179,10 +179,11 @@ static UIStackView *bar(NSArray<UIView *> *items) {
     switch (_tabs.selectedSegmentIndex) {
         case 0:
             [self add:@"touch_controls" name:@"Touch controls" options:@"auto|on|off" labels:@"Auto|On|Off"];
-            [self add:@"controller_mode" name:@"Controller layout" options:@"classic|modern" labels:@"Classic|Modern"];
+            [self add:@"touch_mode" name:@"Touch layout" options:@"classic|modern" labels:@"Classic|Modern"];
             [self add:@"edit" name:@"Edit touch layout" options:@"" labels:@"Move buttons"];
             [self percent:@"touch_opacity" name:@"Touch opacity" from:20 to:100];
             [self percent:@"touch_size" name:@"Touch size" from:80 to:115];
+            [self add:@"controller_mode" name:@"Controller layout" options:@"classic|modern" labels:@"Classic|Modern"];
             [self percent:@"rumble" name:@"Controller rumble" from:0 to:100];
             break;
         case 1:

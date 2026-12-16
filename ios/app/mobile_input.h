@@ -59,6 +59,9 @@ public:
     }
 };
 
+// The port applies the touch profile independently of the connected pad.
+dream::render::GamepadSample map_touch(const dream::render::GamepadSample& raw);
+
 inline TouchPad touch;
 inline Sample current; // game thread only
 inline std::atomic<bool> paused{false};

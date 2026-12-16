@@ -7,6 +7,9 @@
 #include "widescreen.h"
 #include "controller_controls.h"
 #include "game_layout.h"
+#if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
+#include "mobile_input.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -51,7 +54,25 @@ float signed_angle(float degrees) {
     return std::remainder(degrees, 360.0f);
 }
 
+#if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
+bool modern_touch = false;
+#endif
+
+// SDL already gates physical right-stick samples by controller profile.
+// A Modern touch stick can still drive player one with a Classic gamepad.
+bool accepts_camera_stick(unsigned player) {
+#if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
+    if (player == 0 && modern_touch) return true;
+#endif
+    return controllers[player].modern;
+}
+
 void refresh_settings(dreamcomp::Settings& settings) {
+#if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
+    const bool touch_mode = settings.get("touch_mode", "classic") == "modern";
+    if (modern_touch != touch_mode) clear_stick(controllers[0]);
+    modern_touch = touch_mode;
+#endif
     for (unsigned player = 0; player < controllers.size(); ++player) {
         auto& input = controllers[player];
         const bool modern = dreamcomp::controller_is_modern(settings, player);
@@ -105,7 +126,7 @@ struct MouseCamera final : dream::host::Extension {
     void on_controller_camera_player(unsigned player, float x, float y, bool active) override {
         if (player >= controllers.size()) return;
         auto& input = controllers[player];
-        active = active && input.modern;
+        active = active && accepts_camera_stick(player);
         input.stick_x = active && std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0;
         input.stick_y = active && std::isfinite(y) ? std::clamp(y, -1.0f, 1.0f) : 0;
         if (!active) input.pending_x = input.pending_y = 0;
@@ -156,7 +177,7 @@ struct MouseCamera final : dream::host::Extension {
                 continue;
             }
             if (frame - input.consumed_frame > 2) input.pending_x = input.pending_y = 0;
-            if (input.modern) {
+            if (accepts_camera_stick(player)) {
                 input.pending_x += input.stick_x * (180.0f / 59.94f);
                 input.pending_y += input.stick_y * (90.0f / 59.94f);
             }
@@ -180,6 +201,13 @@ struct MouseCamera final : dream::host::Extension {
 MouseCamera mouse_camera;
 dream::host::Register register_mouse_camera(mouse_camera);
 }  // namespace
+
+#if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
+dream::render::GamepadSample army::mobile::map_touch(const dream::render::GamepadSample& raw) {
+    if (!modern_touch || !gameplay_input || native_menu_blocked) return raw;
+    return army_modern_controls(raw);
+}
+#endif
 
 void army_mouse_settings_changed(dreamcomp::Settings& settings) {
     refresh_settings(settings);

@@ -7,7 +7,9 @@ import. Both regions can stay installed. Choose a region and tap Play or
 use D-pad left/right and the bottom face button on a paired controller.
 Europe is an English / 60 Hz preview. Confirm with A at the language screen.
 
-The first run defaults to 1× resolution, 60 fps and Modern controls. Expanded
+The first run defaults to 1× resolution and 60 fps. Touch layout starts in
+Classic with one stick. Controller layout starts in Modern. The two settings
+are independent and each remembers your selection. Expanded
 follows the landscape display from 4:3 through 16:9. Open the settings panel
 with the gear, Select/Back, Escape or F1. Start in gameplay still opens the
 game's own pause menu. The separate settings panel pauses the game.
