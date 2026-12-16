@@ -120,3 +120,53 @@ TEST_CASE("mixer: identical inputs give identical output") {
         REQUIRE(a.aica.last_left == b.aica.last_left);
     }
 }
+
+TEST_CASE("mixer: muted voices resume in phase, including ADPCM and fractional pitch") {
+    for (unsigned format : {0u, 1u, 2u, 3u}) {
+        Rig audible, muted;
+        for (auto* r : {&audible, &muted}) {
+            r->square_wave(0x1000, 128, 8000);
+            r->program_channel(0x1000, 128);
+            r->ctrl |= format << 7;
+            r->w(0x18, (15u << 11) | 81u);
+            r->key_on();
+        }
+        muted.w(0x29, 255, 1);
+        for (unsigned i = 0; i < 365; ++i) {
+            audible.aica.sample_tick();
+            muted.aica.sample_tick();
+            REQUIRE(muted.aica.last_left == 0);
+            REQUIRE(muted.aica.last_right == 0);
+        }
+        CHECK(muted.aica.read(A::kRegBase + 0x2814, 2) == audible.aica.read(A::kRegBase + 0x2814, 2));
+        muted.w(0x29, 0, 1);
+        bool sound = false;
+        for (unsigned i = 0; i < 512; ++i) {
+            audible.aica.sample_tick();
+            muted.aica.sample_tick();
+            REQUIRE(muted.aica.last_left == audible.aica.last_left);
+            REQUIRE(muted.aica.last_right == audible.aica.last_right);
+            sound |= audible.aica.last_left != 0;
+        }
+        CHECK(sound);
+    }
+}
+
+TEST_CASE("mixer: silent stereo output can still feed the effects bus") {
+    Rig r;
+    r.square_wave(0x1000, 64, 8000);
+    r.program_channel(0x1000, 64);
+    r.w(0x24, 0);  // No direct send.
+    r.w(0x20, 15u << 4);  // Full send to DSP input zero.
+    r.key_on();
+    for (unsigned i = 0; i < 128; ++i) r.aica.sample_tick();
+    CHECK(r.aica.last_left == 0);
+    CHECK(r.aica.last_right == 0);
+    CHECK(r.aica.mixer.dsp_state_read(0x4504, 2) != 0);
+    r.w(0x20, 0);
+    r.aica.sample_tick();
+    CHECK(r.aica.mixer.dsp_state_read(0x4504, 2) == 0);
+    r.w(0x20, 15u << 4);
+    r.aica.sample_tick();
+    CHECK(r.aica.mixer.dsp_state_read(0x4504, 2) != 0);
+}

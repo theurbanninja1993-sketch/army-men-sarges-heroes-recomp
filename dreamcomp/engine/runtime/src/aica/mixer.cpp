@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -299,6 +300,7 @@ struct Mixer::Channel {
     } lfo;
     bool enabled = false;
     bool quiet = false;
+    bool sends_muted = false;
 
     // ---- streaming ----
     template <PcmsType PCMS>
@@ -382,7 +384,6 @@ struct Mixer::Channel {
 
     template <PcmsType PCMS, bool LPCTL, bool LPSLNK>
     void stream_step() {
-        step.full += fp_mul(update_rate, lfo.plfo_step.full, 10);
         Fp22_10 sp = step;
         step.p.ip = 0;
         while (sp.p.ip > 0) {
@@ -547,6 +548,7 @@ struct Mixer::Channel {
     }
     void disable() {
         enabled = false;
+        mixer->enabled_mask_ &= ~(u64{1} << number);
         set_aeg_state(kRelease);
         AEG.set(0x3FF);
         CA = 0;
@@ -580,6 +582,17 @@ struct Mixer::Channel {
         FEG.prev1 = sample;
         return sample;
     }
+    void advance_voice() {
+        aeg_step();
+        if (enabled) {
+            feg_step();
+            // Fractional-rate voices often consume no source sample on a
+            // tick. Advance phase here and avoid their indirect decoder call.
+            step.full += fp_mul(update_rate, lfo.plfo_step.full, 10);
+            if (step.p.ip) (this->*step_stream)();
+            lfo.step_lfo();
+        }
+    }
     bool step_channel(SampleType& oLeft, SampleType& oRight, SampleType& oDsp) {
         if (!enabled) {
             oLeft = oRight = oDsp = 0;
@@ -603,29 +616,33 @@ struct Mixer::Channel {
         oLeft = static_cast<SampleType>(fp_mul<s64>(sample, logtable[dl], 19));  // 16 bits
         oRight = static_cast<SampleType>(fp_mul<s64>(sample, logtable[dr], 19));
         oDsp = static_cast<SampleType>(fp_mul<s64>(sample, logtable[ds], 15));  // 20 bits
-        aeg_step();
-        if (enabled) {
-            feg_step();
-            (this->*step_stream)();
-            lfo.step_lfo();
-        }
+        advance_voice();
         return true;
     }
-    void step_mix(SampleType& mixl, SampleType& mixr) {
+    void step_mix(SampleType& mixl, SampleType& mixr, Probe* trace) {
         SampleType oLeft, oRight, oDsp;
-        Probe& pr = probe();
-        const bool probing = pr.on(mixer->samples - 1);
-        const u32 ca0 = CA, fp0 = step.p.fp;
-        const SampleType s00 = s0, s10 = s1;
-        const int aeg0 = AEG.value(), st0 = static_cast<int>(AEG.state);
-        step_channel(oLeft, oRight, oDsp);
-        if (probing)
-            std::fprintf(pr.f,
-                         "  ch%02d fmt%u lp%u CA %5u LSA %5u LEA %5u s0 %6d s1 %6d fp %4u aeg %3d/%d "
-                         "TL %3u flt%d L %6d R %6d dsp %7d\n",
-                         number, static_cast<unsigned>(ccd->PCMS), static_cast<unsigned>(ccd->LPCTL),
-                         ca0, loop.LSA, loop.LEA, s00, s10, fp0, aeg0, st0,
-                         static_cast<unsigned>(ccd->TL), FEG.active ? 1 : 0, oLeft, oRight, oDsp);
+        // Keep diagnostic snapshots out of the hot path for every voice.
+        if (!trace) [[likely]] {
+            // The game keeps many muted effects alive. Skip only the dry
+            // and DSP mix when every send is silent. An active filter needs
+            // the sample even at zero gain to maintain its delay history.
+            if (sends_muted && !FEG.active) {
+                if (enabled) advance_voice();
+                return;
+            }
+            step_channel(oLeft, oRight, oDsp);
+        } else {
+            const u32 ca0 = CA, fp0 = step.p.fp;
+            const SampleType s00 = s0, s10 = s1;
+            const int aeg0 = AEG.value(), st0 = static_cast<int>(AEG.state);
+            step_channel(oLeft, oRight, oDsp);
+            std::fprintf(trace->f,
+                             "  ch%02d fmt%u lp%u CA %5u LSA %5u LEA %5u s0 %6d s1 %6d fp %4u aeg %3d/%d "
+                             "TL %3u flt%d L %6d R %6d dsp %7d\n",
+                             number, static_cast<unsigned>(ccd->PCMS), static_cast<unsigned>(ccd->LPCTL),
+                             ca0, loop.LSA, loop.LEA, s00, s10, fp0, aeg0, st0,
+                             static_cast<unsigned>(ccd->TL), FEG.active ? 1 : 0, oLeft, oRight, oDsp);
+        }
         *VolMix.DSPOut += oDsp;
         mixl += oLeft;
         mixr += oRight;
@@ -647,6 +664,7 @@ struct Mixer::Channel {
         if (AEG.state != kRelease)
             return;
         enabled = true;
+        mixer->enabled_mask_ |= u64{1} << number;
         set_aeg_state(kAttack);
         AEG.set(0x280);  // start value taken from hardware traces (Flycast)
         set_feg_state(kAttack);
@@ -748,6 +766,10 @@ struct Mixer::Channel {
             VolMix.DRAtt = attFull;
         }
         VolMix.DSPAtt = total_level + kSendLevel[ccd->IMXL];
+        // Envelope and LFO attenuation can only move these gains toward
+        // entry 255. VOFF is already reflected in total_level.
+        static_assert(kTlLut[255] == 0);
+        sends_muted = attFull >= 255 && VolMix.DSPAtt >= 255;
     }
     void update_feg() {
         FEG.active =
@@ -986,11 +1008,7 @@ void Mixer::common_reg_read(unsigned offset, bool byte) {
 }
 
 unsigned Mixer::active_channels() const noexcept {
-    unsigned n = 0;
-    for (int i = 0; i < 64; ++i)
-        if (chans_[i].enabled)
-            ++n;
-    return n;
+    return static_cast<unsigned>(std::popcount(enabled_mask_));
 }
 
 void Mixer::dsp_step() {
@@ -1130,7 +1148,9 @@ void Mixer::dsp_step() {
 
 void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     ++samples;
-    if (probe().on(samples - 1)) {
+    auto& pr = probe();
+    Probe* trace = pr.on(samples - 1) ? &pr : nullptr;
+    if (trace) {
         // Every byte of the channel registers that changed since the last probed sample: a change
         // with no "write" line above it came from a path that bypasses channel_reg_written.
         static u8 shadow[0x2000];
@@ -1147,9 +1167,8 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
     std::memset(dsp_.MIXS, 0, sizeof dsp_.MIXS);
     // A disabled channel contributes exactly zero (step_channel's early-out); skipping it saves
     // 64 scattered calls per sample when few voices play (dreamcomp; perf study section 6.4).
-    for (int i = 0; i < 64; ++i)
-        if (chans_[i].enabled)
-            chans_[i].step_mix(mixl, mixr);
+    for (auto voices = enabled_mask_; voices; voices &= voices - 1)
+        chans_[std::countr_zero(voices)].step_mix(mixl, mixr, trace);
     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
     const DspOutVol* out_vol = reinterpret_cast<const DspOutVol*>(regs_ + 0x2000);
     // CDDA (EXTS) is not modelled: silence on both inputs.
@@ -1160,8 +1179,8 @@ void Mixer::sample(std::int16_t& left, std::int16_t& right) {
         for (int i = 0; i < 16; i++)
             volume_pan(static_cast<s16>(dsp->EFREG[i]), out_vol[i].EFSDL, out_vol[i].EFPAN, mixl,
                        mixr);
-    if (probe().on(samples - 1))
-        std::fprintf(probe().f, "sample %llu dry %d %d dsp %d %d\n",
+    if (trace)
+        std::fprintf(trace->f, "sample %llu dry %d %d dsp %d %d\n",
                      static_cast<unsigned long long>(samples - 1), dry_l, dry_r, mixl - dry_l,
                      mixr - dry_r);
     const CommonRegs* common = reinterpret_cast<const CommonRegs*>(regs_ + 0x2800);

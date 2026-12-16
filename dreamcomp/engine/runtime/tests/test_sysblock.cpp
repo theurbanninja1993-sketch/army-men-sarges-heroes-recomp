@@ -137,3 +137,33 @@ TEST_CASE("dmac: auto-request manual DMA copies memory and sets TE") {
     CHECK((m.read32(0xFFA0000Cu) & sh4::Dmac::kTe) != 0);
     CHECK(m.read32(0xFFA00008u) == 0);
 }
+
+TEST_CASE("sysblock: TA DMA preserves list boundaries, callbacks and mixed packet sizes") {
+    Rig r;
+    auto& m = r.sys.memory;
+    constexpr std::uint32_t src = 0x0c100000u;
+    // Plain header, two vertices, list end, sprite header, sprite halves, end.
+    const std::uint32_t pcw[] = {4u<<29, 7u<<29, 7u<<29, 0, 5u<<29, 7u<<29, 0, 0};
+    for (unsigned i = 0; i < 8; ++i) m.write32(src + i * 32, pcw[i]);
+    unsigned calls = 0;
+    r.core.on_first_ta_data = [&] {
+        CHECK(r.core.ta.stream.empty());
+        m.write32(src + 36, 0x12345678);
+    };
+    r.core.ta.on_list_end = [&](unsigned) {
+        ++calls;
+        CHECK(r.core.ta.stream.size() == calls * 32u);
+        CHECK(r.core.reg(pvr::Core::kTaItpCurrent) == calls * 128u - 32u);
+        if (calls == 1) m.write32(src + 164, 0xfeedabcd);
+    };
+    r.arm_ch2(src, 0x10000000u, 256);
+    r.start_ch2();
+    REQUIRE(r.core.ta.stream.size() == 64);
+    CHECK(calls == 2);
+    CHECK(r.core.ta.stream[9] == 0x12345678);
+    CHECK(r.core.ta.stream[41] == 0xfeedabcd);
+    CHECK(r.core.ta.lists[0].vertices == 3);
+    CHECK(r.core.ta.lists[0].sprites == 1);
+    CHECK(r.core.ta.chunks == 8);
+    CHECK(r.core.ta.invalid == 0);
+}

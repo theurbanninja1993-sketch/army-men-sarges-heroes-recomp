@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <bit>
 
 namespace dream::render {
 
@@ -50,23 +51,23 @@ void describe_fog(const std::uint32_t* pvr_regs, FogSettings& out) {
     }
 }
 
+namespace {
+// After clamping to [1,256), the three exponent bits and top four mantissa
+// bits select an entry. The remaining mantissa bits are the interpolation fraction.
+std::uint32_t fog_depth_bits(float density, float inv_w) {
+    const float z = density * inv_w;
+    return std::bit_cast<std::uint32_t>(z >= 1.0f ? std::min(z, 255.9999f) : 1.0f);
+}
+}  // namespace
+
 float fog_table_index(float density, float inv_w) {
-    // The hardware indexes the table by the exponent and mantissa of the scaled depth, which makes
-    // the 128 entries logarithmic in depth rather than linear: sixteen entries per doubling, so
-    // near geometry gets the resolution and far geometry does not waste it. Clamped to the range
-    // the eight exponents cover.
-    const float z = std::clamp(density * inv_w, 1.0f, 255.9999f);
-    const float exponent = std::floor(std::log2(z));
-    const float m = z * 16.0f / std::pow(2.0f, exponent) - 16.0f;
-    return std::floor(m) + exponent * 16.0f;
+    return static_cast<float>((fog_depth_bits(density, inv_w) - 0x3f800000u) >> 19);
 }
 
 float fog_table_value(const FogSettings& fog, float inv_w) {
-    const float z = std::clamp(fog.density * inv_w, 1.0f, 255.9999f);
-    const float exponent = std::floor(std::log2(z));
-    const float m = z * 16.0f / std::pow(2.0f, exponent) - 16.0f;
-    const int idx = std::clamp(static_cast<int>(std::floor(m) + exponent * 16.0f), 0, 127);
-    const float frac = m - std::floor(m);
+    const auto bits = fog_depth_bits(fog.density, inv_w);
+    const auto idx = (bits - 0x3f800000u) >> 19;
+    const float frac = static_cast<float>(bits & 0x7ffffu) * 0x1p-19f;
     // Flycast's texture: row 0 the low byte (`delta` here), row 1 the high byte (`factor`); the
     // lookup's v = 0.75 - frac / 2 runs from row 1 at frac 0 to row 0 at frac 1.
     const float hi = static_cast<float>(fog.factor[static_cast<std::size_t>(idx)]);

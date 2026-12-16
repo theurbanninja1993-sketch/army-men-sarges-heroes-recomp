@@ -46,7 +46,8 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    bool create(Context& ctx, VkRenderPass render_pass);
+    bool create(Context& ctx, VkRenderPass render_pass, bool batch = false);
+    bool batching() const noexcept { return batch_strips_; }
     // Points the renderer at the guest's video and palette memory so textures can be decoded.
     void set_memory(const std::uint8_t* vram, std::size_t vram_size,
                     const std::uint32_t* palette_ram, PaletteFormat palette_format);
@@ -80,6 +81,7 @@ public:
 
     const std::string& error() const noexcept { return error_; }
     // Diagnostics from the last draw.
+    std::uint32_t strip_draw_calls = 0;
     std::uint32_t drawn_polygons = 0, drawn_vertices = 0, pipelines = 0, textured_polygons = 0,
                   blended_polygons = 0, punch_through_polygons = 0, modifier_triangles = 0;
 
@@ -136,8 +138,9 @@ private:
     VkDescriptorSet fallback_set_ = VK_NULL_HANDLE;
     static constexpr unsigned kVertexRing = 4;
     HostBuffer vertex_ring_[kVertexRing];
+    HostBuffer index_ring_[kVertexRing];
+    bool batch_strips_ = false;
     unsigned ring_next_ = 0;
-    std::vector<float> staging_;  // vertex data in the shader's layout
     std::string error_;
 };
 

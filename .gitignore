@@ -67,3 +67,14 @@ capture-*.vram.regs
 *.tar.gz
 *.tar.xz
 CMakeUserPresets.json
+
+# Mobile binaries and private signing material
+*.apk
+*.idsig
+*.ipa
+*.jks
+*.keystore
+*.p12
+*.pass
+*.mobileprovision
+/work/diagnostics/

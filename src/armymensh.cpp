@@ -18,10 +18,11 @@ const dreamcomp::PortInfo kInfo = [] {
     p.prepare_launch = army_prepare_variant;
     p.mouse_camera = true;
     p.controller_camera = true;
-    p.controller_help = "Classic keeps the original controller mappings. Modern: right trigger fires, "
-                        "X changes weapon, B goes prone, and A jumps. Left trigger aims; while aiming, "
-                        "D-pad up/down zoom and right bumper quick-zooms. Outside aim, hold right bumper "
-                        "to enable left-stick strafing. Right stick controls the camera.";
+    p.modern_facing = true;
+    p.controller_help = "Classic keeps the original controls. Modern moves with the left stick or WASD. "
+                        "Look with the right stick or mouse. RT fires and LT aims. "
+                        "X changes weapon, B goes prone and A jumps. While aiming, use D-pad up/down "
+                        "to zoom and RB for quick zoom.";
     p.on_settings_changed = army_mouse_settings_changed;
     p.widescreen = army_set_aspect;
     p.max_aspect = 16.0f / 9.0f;

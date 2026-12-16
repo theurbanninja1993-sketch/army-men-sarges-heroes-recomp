@@ -6,7 +6,8 @@ import re
 import subprocess
 from pathlib import PurePosixPath
 
-BLOCKED = {'.gdi', '.cdi', '.cue', '.chd', '.iso', '.bin', '.raw', '.img', '.mds', '.mdf',
+BLOCKED = {'.apk', '.idsig', '.ipa', '.jks', '.keystore', '.p12', '.pass', '.mobileprovision',
+           '.gdi', '.cdi', '.cue', '.chd', '.iso', '.bin', '.raw', '.img', '.mds', '.mdf',
            '.nrg', '.pvr', '.pvm', '.afs', '.adx', '.ahx', '.sfd', '.str', '.kat', '.mlt',
            '.osb', '.dat', '.vmu', '.vms', '.vmi', '.dci', '.ta', '.vram', '.elf', '.exe',
            '.dll', '.so', '.a', '.o', '.obj', '.wav', '.mp4', '.webm', '.ppm', '.zip', '.7z'}

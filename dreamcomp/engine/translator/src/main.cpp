@@ -38,7 +38,7 @@ int usage(int code) {
                  "[--symbols FILE.tsv]\n"
                  "  dream-translate symbols --ghidra functions.json --out symbols.tsv "
                  "[--keep-conflicts]\n"
-                 "  dream-translate game --config games/ID/ID.toml --out-dir DIR [--no-fold] "
+                 "  dream-translate game --config games/ID/ID.toml --out-dir DIR [--cached-ram-switches] [--guest-returns] [--no-fold] "
                  "[--trace] [--no-irq] [--overlay | --overlay-full]\n",
                  dream::translator::version().data());
     return code;
@@ -499,6 +499,10 @@ int cmd_game(int argc, char** argv) {
             config = argv[++i];
         else if (!std::strcmp(argv[i], "--out-dir") && i + 1 < argc)
             out_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--cached-ram-switches"))
+            opt.cached_ram_switches = true;
+        else if (!std::strcmp(argv[i], "--guest-returns"))
+            opt.guest_returns = true;
         else if (!std::strcmp(argv[i], "--no-fold"))
             opt.fold_literals = false;
         else if (!std::strcmp(argv[i], "--overlay"))
@@ -517,6 +521,10 @@ int cmd_game(int argc, char** argv) {
             opt.fp_entry_clones = false;
         else
             return usage(2);
+    }
+    if (opt.guest_returns && (opt.overlay || opt.replay_hooks)) {
+        std::fprintf(stderr, "--guest-returns requires a plain translation without replay hooks\n");
+        return 1;
     }
     if (config.empty() || out_dir.empty())
         return usage(2);
@@ -577,6 +585,10 @@ int cmd_game(int argc, char** argv) {
         if (rel.no_fold)
             view_opt.fold_literals = false;
         view_opt.overlay = rel.overlay;
+        if (rel.overlay && opt.guest_returns) {
+            std::fprintf(stderr, "--guest-returns cannot translate an overlay relocation\n");
+            return 1;
+        }
         rc |= translate_view(cfg, view, seeds_r, stem, out_dir, view_opt,
                              cfg.symbols ? &syms : nullptr);
     }

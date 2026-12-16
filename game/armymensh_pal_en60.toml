@@ -29,6 +29,7 @@ extra = [0x0C05BE4C, 0x0C0FD036, 0x0C0FD040, 0x0C0FD11E, 0x0C0FD13A,
 
 [hooks]
 "0x0C05B790" = "camera_update@entry"
+"0x0C05A434" = "movement_heading@entry"
 "0x0C01D0B4" = "projection_submit"
 # Status poll inside the native developer-logo movie loop.
 "0x0C12B00E" = "logo_status@entry"

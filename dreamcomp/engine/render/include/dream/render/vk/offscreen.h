@@ -48,6 +48,11 @@ public:
     // Draws one decoded frame and waits for it to finish. Afterwards pixels() holds the result.
     bool render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry);
 
+    // Split at the last guest texture read. After a successful prepare, call
+    // submit exactly once before reusing the frame, renderer, target or queue.
+    bool prepare(Renderer& renderer, const Frame& frame);
+    bool submit(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry);
+
     // The last rendered frame as RGBA8888, width() * height() pixels, row 0 at the top. Null
     // before the first successful render().
     // The rendered frame on the host. With `readback` off (dreamcomp's direct present) the copy
@@ -57,6 +62,7 @@ public:
     const std::uint32_t* pixels() noexcept;
     // false: render() leaves the colour image ready to sample (sampled_view()) and skips the copy.
     bool readback = true;
+    bool lazy_readback = false;  // Allocate on demand when the image stays on the GPU.
     VkImageView sampled_view() const noexcept { return colour_.view(); }
     bool has_frame() const noexcept { return frames > 0; }
 

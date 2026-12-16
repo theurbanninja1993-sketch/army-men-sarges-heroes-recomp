@@ -704,6 +704,14 @@ std::string MenuUi::tab_general() {
                    "<b>Exact 59.94 Hz</b> keeps the console's timing; a 60 Hz screen then shows "
                    "one frame twice about every 17 seconds.",
                    false);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    s += row_onoff("frame_optimizations", "Frame optimizations",
+                   draft_.get_bool("frame_optimizations", true),
+                   "Groups related draw calls and optimizes image scaling. "
+                   "At 60 FPS with standard latency, it can also overlap rendering and skip "
+                   "repeated images. Restart the game after changing this setting.",
+                   false);
+#endif
     s += row_button("r-about", "readme", "About", "Read me", kAboutText);
     return s;
 }
@@ -720,6 +728,15 @@ std::string MenuUi::tab_controls() {
                            cfg_.port->controller_help ? cfg_.port->controller_help :
                            "Classic keeps the original controls. Modern uses the left stick to move and strafe, "
                            "and the right stick to turn and look up or down. Mouse settings are separate.", true);
+    }
+    if (cfg_.port && cfg_.port->modern_facing) {
+        mouse += row_radio("modern_facing", "Modern facing",
+                           {{"aim_view", "1. Aim to view"}, {"fire_view", "2. Fire to view"},
+                            {"aim_sarge", "3. Aim to Sarge"}},
+                           draft_.get("modern_facing", "aim_view"),
+                           "1 and 3 fire where Sarge faces. With 1, aiming turns Sarge toward the view. "
+                           "With 3, aiming turns the camera where Sarge faces. "
+                           "With 2, firing or aiming turns Sarge toward the view.", true);
     }
     if (cfg_.port && cfg_.port->mouse_camera) {
         mouse += row_radio("mouse_vertical", "Mouse camera",

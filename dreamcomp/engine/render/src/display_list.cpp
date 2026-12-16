@@ -157,7 +157,35 @@ void DisplayList::note_z(float z) noexcept {
 }
 
 void DisplayList::feed_stream(const std::uint32_t* words, std::size_t count) {
-    for (std::size_t i = 0; i + 8 <= count; i += 8) feed(words + i);
+    // Packed, full-precision textured vertices carry exactly the fields
+    // consumed below. Decode a run under one header without redispatching
+    // each packet. Do not consume a pending second half as a new command.
+    if (frame_.vertices.empty())
+        frame_.vertices.reserve(count / 8);
+    std::size_t i = 0;
+    while (i + 8 <= count) {
+        const auto pcw = current_.pcw;
+        if (pending_ == Pending::None && header_active_ && !in_sprite_ &&
+            list_ != static_cast<unsigned>(ListType::OpaqueModifier) &&
+            list_ != static_cast<unsigned>(ListType::TranslucentModifier) &&
+            pcw_texture(pcw) && pcw_col_type(pcw) == kPacked &&
+            !pcw_volume(pcw) && !pcw_uv_16bit(pcw)) {
+            const bool offset = pcw_offset(pcw) != 0;
+            while (i + 8 <= count && pcw_para_type(words[i]) == kVertex) {
+                const auto* w = words + i;
+                const float z = as_float(w[3]);
+                note_z(z);
+                frame_.vertices.push_back({as_float(w[1]), as_float(w[2]), z, as_float(w[4]),
+                                           as_float(w[5]), w[6], offset ? w[7] : 0u});
+                ++current_.count;
+                if (pcw_end_of_strip(w[0])) end_strip();
+                i += 8;
+            }
+            if (i + 8 > count) break;
+        }
+        feed(words + i);
+        i += 8;
+    }
 }
 
 void DisplayList::feed(const std::uint32_t w[8]) {

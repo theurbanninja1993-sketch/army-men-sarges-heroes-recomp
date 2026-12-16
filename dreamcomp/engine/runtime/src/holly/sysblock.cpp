@@ -102,10 +102,17 @@ void SysBlock::ch2_dma() {
     }
     if ((dst & 0x01000000u) == 0) {
         // TA FIFO (or YUV converter) path: 32-byte parameter chunks, all to the same FIFO address.
-        std::uint32_t words[8];
-        for (std::uint32_t off = 0; off + 32 <= len; off += 32) {
-            for (unsigned k = 0; k < 8; ++k) words[k] = memory_.read32(src + off + 4 * k);
-            pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
+        const auto offset = src & (mem::DcMemory::kRamSize - 1);
+        if (memory_.fast_ram && len <= mem::DcMemory::kRamSize - offset &&
+            dst < pvr::Core::kYuvBase - pvr::Core::kFifoBase) {
+            pvr_.write_ta_dma(memory_.fast_ram + offset, len / 32);
+        } else {
+            // Watches, transfers crossing a mirror and the YUV converter.
+            std::uint32_t words[8];
+            for (std::uint32_t off = 0; off < (len & ~31u); off += 32) {
+                for (unsigned k = 0; k < 8; ++k) words[k] = memory_.read32(src + off + 4 * k);
+                pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
+            }
         }
         ch2_ta_bytes += len;
         // The YUV converter has its own end-of-transfer interrupt, separate from the channel-2 one

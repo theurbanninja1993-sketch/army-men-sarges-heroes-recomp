@@ -34,7 +34,11 @@ bool Sink::open(unsigned rate) {
     }
     // A device opened this way starts paused, so that an application can queue something before
     // the first sample is due.
-    if (!SDL_ResumeAudioStreamDevice(stream_)) {
+    clip_ = 0;
+    extended_frames = 0;
+    priming_ = prebuffer && target && high_water;
+    ratio = 1.0f;
+    if (!priming_ && !SDL_ResumeAudioStreamDevice(stream_)) {
         error_ = std::string("SDL_ResumeAudioStreamDevice: ") + SDL_GetError();
         close();
         return false;
@@ -69,13 +73,23 @@ void Sink::push(std::int16_t left, std::int16_t right) {
     if (block_.size() < kBlockFrames * 2)
         return;
     const unsigned queued = queued_samples();
-    // Ran dry since the last block (not counting the very first fill): something was audible.
-    if (queued == 0 && blocks > 0)
-        ++underruns;
-    if (rate_control && target > 0) {
+    if (prime_clip != clip_) {
+        clip_ = prime_clip;
+        clip_buffer_.reset();
+    }
+    if (clip_ && prebuffer && clip_buffer_.prime(block_.data(), queued) &&
+        !priming_ && queued < target && high_water && SDL_PauseAudioStreamDevice(stream_))
+        priming_ = true;
+    if (!priming_ && blocks > 0) {
+        minimum_queue = std::min(minimum_queue, queued);
+        if (queued <= 16) ++near_empty;
+        if (!queued) ++underruns;
+    }
+    if (!priming_ && rate_control && target > 0) {
         // Proportional control on the queue error, clamped. Above target: play slightly faster.
+        const unsigned range = prebuffer && queued < target ? std::max(1u, target / 4) : target;
         const float error = (static_cast<float>(queued) - static_cast<float>(target)) /
-                            static_cast<float>(target);
+                            static_cast<float>(range);
         float r = 1.0f + std::clamp(error * max_skew, -max_skew, max_skew);
         if (std::abs(r - ratio) > 0.0002f) {
             SDL_SetAudioStreamFrequencyRatio(stream_, r);
@@ -93,6 +107,13 @@ void Sink::push(std::int16_t left, std::int16_t right) {
         block_.clear();
         return;
     }
+    if (clip_ && prebuffer && !priming_) {
+        ClipBuffer::Stereo extra;
+        const auto n = clip_buffer_.prepare(block_.data(), queued, extra);
+        if (n && queued + n + kBlockFrames <= high_water &&
+            SDL_PutAudioStreamData(stream_, extra.data(), static_cast<int>(n * 4)))
+            extended_frames += n;
+    }
     flush();
 }
 
@@ -103,6 +124,14 @@ void Sink::flush() {
                            static_cast<int>(block_.size() * sizeof(std::int16_t)));
     ++blocks;
     block_.clear();
+    if (priming_ && queued_samples() >= std::min(target, high_water)) {
+        priming_ = false;
+        if (!SDL_ResumeAudioStreamDevice(stream_)) {
+            error_ = std::string("SDL_ResumeAudioStreamDevice: ") + SDL_GetError();
+            std::fprintf(stderr, "audio: %s\n", error_.c_str());
+            close();
+        }
+    }
 }
 
 }  // namespace dream::audio

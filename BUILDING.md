@@ -71,7 +71,7 @@ translated output must never enter Git or a source archive.
 Configure with `-DARMYMENSH_PAL_SUPPORT=ON -DDREAM_DEV_INTERPRETER=OFF`, then build
 `armymensh_boot` and `armymensh_pal_controls`. The default executable detects PAL discs and
 starts the PAL runtime beside it. Both executables need the same frontend assets and SDL library.
-Use `tools/package_release.py --pal --version 0.1.8-pal-preview.1` in the release container;
+Use `tools/package_release.py --pal --version 0.1.8` in the release container;
 the package allowlist includes only the extra runtime, its bootstrap config and PAL HUD rules.
 The source archive also contains the translation-input configs, never their binary inputs.
 
@@ -115,3 +115,8 @@ This copies the current tracked project source, the reviewed dependency sources,
 and the Windows build's frontend fonts, then audits the complete result. It excludes
 disc images, extracted files, generated translations, captures and saves. Commit
 reviewed changes before packaging so BUILD-INFO identifies the matching source.
+
+## Mobile builds for v0.1.8
+
+The [Android guide](android/README.md) covers the two native builds, touch tests and APK packaging.
+For the iOS build, use the [matching iOS source](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/tree/5ff3071315b07b7343f90e6e6a6c2f9deae9c0dc) and its `ios/README.md`. The release includes a separate iOS source archive. The Mac step uses SDL 3.4.18 and MoltenVK 1.4.2. The Linux step links local ARM64 translations. The distributed IPA is unsigned. Keep signing keys and personal provisioning files outside the project.

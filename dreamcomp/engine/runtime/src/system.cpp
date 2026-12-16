@@ -1,4 +1,5 @@
 #include "dream/runtime/system.h"
+#include "dream/runtime/pvr/core.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -38,18 +39,42 @@ void System::reset() {
     nesting = max_nesting = 0;
 }
 
+namespace {
+struct DeviceClock {
+    System* sys;
+    void operator()() const {
+        if (sys->advancing_for_device || sys->sched.now() >= sys->ctx.cycles)
+            return;
+        sys->advancing_for_device = true;
+        sys->sched.advance_to(sys->ctx.cycles);
+        sys->advancing_for_device = false;
+    }
+};
+}  // namespace
+
 void System::install() {
     sh4::set_hooks(this);
-    // Devices live in the present: bring the scheduler up to the guest clock before any register
-    // access, so timers and drive status reflect the cycles emitted code has accumulated since the
-    // last interrupt poll. Guarded because an event run here may itself touch a device.
-    memory.on_device_access = [this] {
-        if (advancing_for_device || sched.now() >= ctx.cycles)
-            return;
-        advancing_for_device = true;
-        sched.advance_to(ctx.cycles);
-        advancing_for_device = false;
-    };
+    // Timers and drive status see the current guest cycle on device access.
+    memory.on_device_access = DeviceClock{this};
+}
+
+bool System::try_ta_vertices(std::uint32_t dest, const std::uint32_t* words,
+                             std::uint32_t count, std::uint64_t last_pref) {
+    constexpr auto fifo_size = pvr::Core::kYuvBase - pvr::Core::kFifoBase;
+    if (!memory.fast_sq || !memory.fast_stores || !memory.fast_ram ||
+        memory.qacr(0) != 0x10 || memory.qacr(1) != 0x10 ||
+        (dest & 0xff80001fu) != 0xe0000000u ||
+        !count || count > (fifo_size - (dest & 0x7fffffu)) / 32 ||
+        advancing_for_device || last_pref < ctx.cycles ||
+        last_pref >= ctx.next_event || last_pref >= sched.next_deadline()) return false;
+    const auto* clock = memory.on_device_access.target<DeviceClock>();
+    if (!clock || clock->sys != this) return false;
+    auto* core = dynamic_cast<pvr::Core*>(memory.ta_fifo());
+    if (!core || !core->try_vertices(words, count)) return false;
+    // No callback can run before or at the final PREF. Leave the clock at
+    // that write, even though the guest block charges more cycles on exit.
+    if (sched.now() < last_pref) sched.advance_to(last_pref);
+    return true;
 }
 
 void System::arm_next_poll(sh4::Ctx& c) noexcept {
@@ -103,7 +128,15 @@ void System::enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vect
         devinterp::run(c, m, 0, iopt, nullptr);  // the handler's RTE ends the run
     } else
 #endif
-        sh4::call_indirect(c, m, handler);  // returns after the handler's RTE
+    {
+#ifdef DREAM_GUEST_RETURNS
+        if (defer_switch_ && nesting == 1 && vector_offset == 0x600) {
+            sh4::call_guest_indirect(c, m, handler);
+            return;
+        }
+#endif
+        sh4::call_indirect(c, m, handler);
+    }
 }
 
 unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
@@ -113,11 +146,34 @@ unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
         ++interrupts_delivered;
         ++delivered;
         enter_exception(c, m, 0x600);
+#ifdef DREAM_GUEST_RETURNS
+        if (m.guest_return_pending) break;
+#endif
         if (delivered > 64)  // a handler that never clears its source would loop forever
             break;
     }
     return delivered;
 }
+
+#ifdef DREAM_GUEST_RETURNS
+// This path is entered only at generated polls with an immediate return
+// check. Native calls, nested handlers and tracing keep the throwing path.
+void System::on_guest_poll(sh4::Ctx& c, ::dream::Memory& m) {
+    if (!m.allow_guest_return || nesting || defer_switch_
+#ifdef DREAM_DEV_INTERPRETER
+        || interpret_all
+#endif
+    ) return on_poll(c, m);
+    if (c.cycles > sched.now()) sched.advance_to(c.cycles);
+    struct Reset {
+        bool& flag;
+        ~Reset() { flag = false; }
+    } reset{defer_switch_};
+    defer_switch_ = true;
+    deliver_pending(c, m);
+    if (!m.guest_return_pending) arm_next_poll(c);
+}
+#endif
 
 void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
     if (c.cycles > sched.now())
@@ -147,6 +203,12 @@ void System::on_rte(sh4::Ctx& c, ::dream::Memory& m) {
         ++task_switch_rtes;
         if (first_switches.size() < 8)
             first_switches.push_back({frame_pcs.back(), frame_sps.back(), c.spc, c.r[15]});
+#ifdef DREAM_GUEST_RETURNS
+        if (defer_switch_ && nesting == 1) {
+            m.guest_return_pending = true;
+            return;
+        }
+#endif
         sh4::nonlocal_return(c, m, c.spc);
     }
     // The emitted `return` after rte() unwinds to enter_exception's call site.

@@ -54,6 +54,10 @@ void set_interpret_functions(const std::vector<std::pair<std::uint32_t, std::uin
 // Control transfers whose target is only known at run time.
 void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target);
 
+#ifdef DREAM_GUEST_RETURNS
+void call_guest_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target);
+#endif
+
 // Non-local returns (docs/emitter-design.md, "Non-local returns"). Emitted code calls
 // nonlocal_return from an `rts` whose target is not its entry PR; it throws NonLocalReturn.
 // resume_at enters the translated function containing `pc` at that address (its entry when `pc`
@@ -73,6 +77,10 @@ void run_guest(Ctx& c, ::dream::Memory& m, GuestFn entry);
 
 // Exceptions and interrupts. Emitted code calls deliver_irq when `c.cycles >= c.next_event`.
 void deliver_irq(Ctx& c, ::dream::Memory& m);
+#ifdef DREAM_GUEST_RETURNS
+// Only for generated callers that immediately propagate a pending guest PC.
+bool deliver_guest_irq(Ctx& c, ::dream::Memory& m);
+#endif
 void trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm);
 // Returns true when the RTE closes a delivered exception and resumes the interrupted context (the
 // emitted `return` then unwinds to the delivery point) and false when it is a jump: SR and PC are
@@ -89,6 +97,9 @@ class Hooks {
 public:
     virtual ~Hooks() = default;
     virtual void on_poll(Ctx& c, ::dream::Memory& m) = 0;
+#ifdef DREAM_GUEST_RETURNS
+    virtual void on_guest_poll(Ctx& c, ::dream::Memory& m) { on_poll(c, m); }
+#endif
     virtual void on_trapa(Ctx& c, ::dream::Memory& m, std::uint32_t imm) = 0;
     virtual void on_rte(Ctx& c, ::dream::Memory& m) = 0;
     virtual void on_untranslated(Ctx& c, ::dream::Memory& m, std::uint32_t target) = 0;

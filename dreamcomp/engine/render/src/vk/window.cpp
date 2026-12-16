@@ -293,6 +293,15 @@ bool Window::create_vulkan_swapchain(std::uint32_t& count) {
     sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
+#ifdef __ANDROID__
+    // Draw in the SurfaceView's coordinates, like the Android control overlay.
+    // We do not pre-rotate the scene into the panel's native orientation.
+    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        sci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    std::fprintf(stderr, "Android surface: %ux%u, rotation flag %u, pre-transform %u\n",
+                 extent_.width, extent_.height, static_cast<unsigned>(caps.currentTransform),
+                 static_cast<unsigned>(sci.preTransform));
+#endif
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sci.presentMode = choose_present_mode();
     sci.clipped = VK_TRUE;
@@ -1014,6 +1023,11 @@ bool Window::end_frame(std::uint32_t image_index) {
     const VkResult r = vkQueuePresentKHR(ctx_.queue(), &pi);
     last_presented_ = image_index;
     frame_ = (frame_ + 1) % kFramesInFlight;
+#ifdef __ANDROID__
+    // Android can report SUBOPTIMAL on every frame when the compositor
+    // rotates the image. begin_frame still checks for actual size changes.
+    if (r == VK_SUBOPTIMAL_KHR) return true;
+#endif
     return r == VK_SUCCESS;
 }
 

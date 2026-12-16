@@ -37,6 +37,70 @@ u32 make_tsp(unsigned u_shift, unsigned v_shift) {
 
 }  // namespace
 
+TEST_CASE("linear YUV rows may overlap but the final row must fit in VRAM") {
+    TextureInfo t{};
+    t.format = PixelFormat::Yuv422;
+    t.twiddled = false;
+    t.address = 5;
+    t.width = 1024;
+    t.pitch = 640;
+    t.height = 3;
+    const auto words = t.pitch * (t.height - 1) + t.width;
+    auto mem = vram(t.address + words * 2);
+    for (u32 i = 0; i < words; ++i)
+        put16(mem, t.address + i * 2, static_cast<std::uint16_t>(((i % 251) << 8) | 128));
+    std::vector<u32> out;
+    REQUIRE(decode_texture(t, mem.data(), mem.size(), nullptr, out));
+    REQUIRE(out.size() == t.width * t.height);
+    for (u32 y = 0; y < t.height; ++y)
+        for (u32 x = 0; x < t.width; ++x) {
+            const auto luma = (y * t.pitch + x) % 251;
+            CHECK(out[y * t.width + x] == (0xff000000u | (luma * 0x010101u)));
+        }
+    CHECK_FALSE(decode_texture(t, mem.data(), mem.size() - 1, nullptr, out));
+}
+
+TEST_CASE("compact YUV staging reconstructs both image strips including the last row") {
+    TextureInfo t{};
+    t.format = PixelFormat::Yuv422;
+    t.twiddled = false;
+    t.address = 17;
+    t.width = 1024;
+    t.height = 5;
+    for (u32 pitch : {512u, 640u, 1008u}) {
+        t.pitch = pitch;
+        const auto words = (t.height - 1) * pitch + t.width;
+        auto mem = vram(t.address + words * 2);
+        for (u32 i = 0; i < mem.size(); ++i)
+            mem[i] = static_cast<std::uint8_t>(i * 37 + i / 71);
+        std::vector<u32> full;
+        REQUIRE(decode_texture(t, mem.data(), mem.size(), nullptr, full));
+        REQUIRE(compact_yuv_texels(t, mem.size()) == words);
+        std::vector<u32> packed(words);
+        REQUIRE(decode_compact_yuv(t, mem.data(), mem.size(), packed.data(), words));
+        for (u32 y = 0; y < t.height; ++y) {
+            const auto* row = packed.data() + y * pitch;
+            const auto* ref = full.data() + y * t.width;
+            CHECK(std::memcmp(row, ref, pitch * sizeof(u32)) == 0);
+            CHECK(std::memcmp(row + pitch, ref + pitch, (t.width - pitch) * sizeof(u32)) == 0);
+        }
+        CHECK_FALSE(decode_compact_yuv(t, mem.data(), mem.size(), packed.data(), words - 1));
+        CHECK_FALSE(decode_compact_yuv(t, mem.data(), mem.size() - 1, packed.data(), words));
+    }
+    for (u32 pitch : {0u, 496u, 639u, 1024u, 1040u}) {
+        t.pitch = pitch;
+        CHECK(compact_yuv_texels(t, 65536) == 0);
+    }
+    t.pitch = 640;
+    SUBCASE("twiddled") { t.twiddled = true; }
+    SUBCASE("compressed") { t.vq = true; }
+    SUBCASE("mipmapped") { t.mipmapped = true; }
+    SUBCASE("RGB") { t.format = PixelFormat::Rgb565; }
+    SUBCASE("empty") { t.height = 0; }
+    SUBCASE("address outside VRAM") { t.address = 65537; }
+    CHECK(compact_yuv_texels(t, 65536) == 0);
+}
+
 TEST_CASE("texture: the twiddled order interleaves y and x, y first") {
     // On a square texture this is the usual Morton order.
     CHECK(twiddle_index(0, 0, 8, 8) == 0);

@@ -300,7 +300,7 @@ public:
                         // and it shows up in the untranslated-target log either way).
                         out << "    // falls off the end of the function range at " << hex(stop)
                             << "\n";
-                        out << "    c.pc = " << hexu(stop) << "; call_indirect(c, m, " << hexu(stop)
+                        out << "    c.pc = " << hexu(stop) << "; " << indirect_call() << "(c, m, " << hexu(stop)
                             << "); return;\n";
                     }
                 }
@@ -338,7 +338,7 @@ public:
                 << "__fpd(c, m, 0); else ";
         out << name << "__resume(c, m, 0); ";
         if (!spec_.hook.empty() && spec_.hook_exit)
-            out << "dream_hook_exit_" << spec_.hook << "(c, m); ";
+            out << (opt_.guest_returns ? "if (!m.guest_return_pending) " : "") << "dream_hook_exit_" << spec_.hook << "(c, m); ";
         out << "}\n";
         return out.str();
     }
@@ -447,7 +447,26 @@ private:
                     case Op::JMP:
                     case Op::BRAF: {
                         SwitchTable sw;
-                        if (recover_switch(img_, start, pc, ins, spec_.entry, spec_.end, sw)) {
+                        bool recovered = recover_switch(img_, start, pc, ins, spec_.entry, spec_.end, sw);
+                        // An absolute jump table can contain cached RAM pointers even when
+                        // this unit is linked at the physical RAM address. Keep comparing
+                        // the actual pointer at runtime so modified entries take the fallback.
+                        constexpr std::uint32_t cached = 0x80000000u;
+                        if (!recovered && opt_.cached_ram_switches && !opt_.overlay &&
+                            ins.op == Op::JMP &&
+                            spec_.entry >= 0x0c000000u && spec_.end <= 0x0d000000u &&
+                            recover_switch(img_, start, pc, ins, spec_.entry | cached,
+                                           spec_.end | cached, sw) &&
+                            sw.entry_size == 4 && !sw.relative_to_table &&
+                            std::all_of(sw.targets.begin(), sw.targets.end(), [&](auto t) {
+                                const auto addr = t ^ cached;
+                                return addr < sw.table || addr >= sw.table + sw.targets.size() * 4;
+                            })) {
+                            sw.case_alias = cached;
+                            for (auto& t : sw.targets) t ^= cached;
+                            recovered = true;
+                        }
+                        if (recovered) {
                             switches_[pc] = sw;
                             for (std::uint32_t t : sw.targets) {
                                 labels_.insert(t);
@@ -892,7 +911,15 @@ private:
         auto it = known_.find(normalise(target));
         if (it != known_.end() && !opt_.overlay)
             return it->second + "(c, m);";
-        return "call_indirect(c, m, " + hexu(target) + ");";
+        return indirect_call() + "(c, m, " + hexu(target) + ");";
+    }
+
+    std::string indirect_call() const {
+        return opt_.guest_returns ? "call_guest_indirect" : "call_indirect";
+    }
+
+    const char* after_call() const {
+        return opt_.guest_returns ? " if (m.guest_return_pending) return;" : "";
     }
 
     bool unwind_overlay_tail() const {
@@ -994,7 +1021,7 @@ private:
                 const std::uint32_t t = sh4::pcrel_target(ins, pc);
                 out << "        c.pr = " << hexu(pc + 4) << ";\n";
                 emit_slot();
-                out << "        c.pc = " << hexu(pc) << "; " << call_target_expr(t) << "\n";
+                out << "        c.pc = " << hexu(pc) << "; " << call_target_expr(t) << after_call() << "\n";
                 break;
             }
             case Op::BSRF:
@@ -1009,7 +1036,7 @@ private:
                 if (constant && known_.count(direct)) {
                     out << "        c.pr = " << hexu(pc + 4) << ";\n";
                     emit_slot();
-                    out << "        c.pc = " << hexu(pc) << "; " << call_target_expr(direct)
+                    out << "        c.pc = " << hexu(pc) << "; " << call_target_expr(direct) << after_call()
                         << "\n";
                     ++result_.direct_calls;
                     break;
@@ -1021,7 +1048,7 @@ private:
                     out << "        const std::uint32_t target = " << R(ins.m) << ";\n";
                 out << "        c.pr = " << hexu(pc + 4) << ";\n";
                 emit_slot();
-                out << "        c.pc = " << hexu(pc) << "; call_indirect(c, m, target);\n";
+                out << "        c.pc = " << hexu(pc) << "; " << indirect_call() << "(c, m, target);" << after_call() << "\n";
                 break;
             }
             case Op::BRAF:
@@ -1040,12 +1067,12 @@ private:
                     for (std::uint32_t t : it->second.targets) {
                         if (!seen.insert(t).second)
                             continue;
-                        out << "            case " << hexu(t) << ": "
+                        out << "            case " << hexu(t | it->second.case_alias) << ": "
                             << irq_check_if_backedge(t, pc) << "goto " << label(t) << ";\n";
                     }
                     out << "            default: c.pc = " << hexu(pc)
                         << (unwind_overlay_tail() ? "; tail_transfer(c, m, target); return;\n"
-                                         : "; call_indirect(c, m, target); return;\n");
+                                         : "; " + indirect_call() + "(c, m, target); return;\n");
                     out << "        }\n";
                 } else {
                     if (ins.op == Op::BRAF)
@@ -1053,7 +1080,7 @@ private:
                              "computed jump with no recovered table: emitted as tail call");
                     out << "        c.pc = " << hexu(pc)
                         << (unwind_overlay_tail() ? "; tail_transfer(c, m, target); return;\n"
-                                         : "; call_indirect(c, m, target); return;\n");
+                                         : "; " + indirect_call() + "(c, m, target); return;\n");
                 }
                 break;
             }
@@ -1065,6 +1092,9 @@ private:
                 emit_slot();
                 if (opt_.trace)
                     out << "        trace_return(c, m, " << hexu(pc) << ");\n";
+                if (opt_.guest_returns)
+                    out << "        if (!resume_pc && rts_target != entry_pr && m.allow_guest_return) { "
+                           "c.pc = rts_target; m.guest_return_pending = true; return; }\n";
                 out << "        if (!resume_pc && rts_target != entry_pr) nonlocal_return(c, m, "
                        "rts_target);\n";
                 out << "        return;\n";

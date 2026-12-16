@@ -120,8 +120,8 @@ bool Offscreen::create(Context& ctx, std::uint32_t width, std::uint32_t height) 
         error_ = "vkCreateFence failed for the offscreen target";
         return false;
     }
-    if (!readback_.ensure(ctx, static_cast<VkDeviceSize>(width) * height * 4,
-                          VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+    if ((readback || !lazy_readback) && !readback_.ensure(ctx, static_cast<VkDeviceSize>(width) * height * 4,
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
         error_ = "could not allocate the readback buffer";
         return false;
     }
@@ -150,16 +150,25 @@ void Offscreen::destroy() {
     readback_.destroy();
     colour_.destroy();
     depth_.destroy();
-    have_pixels_ = false;
+    have_pixels_ = host_frame_ = pending_ = false;
+    frames = 0;
     ctx_ = nullptr;
 }
 
 bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry) {
+    return prepare(renderer, frame) && submit(renderer, frame, geometry);
+}
+
+bool Offscreen::prepare(Renderer& renderer, const Frame& frame) {
     if (!ctx_ || !cmd_)
         return false;
     // The previous frame must be finished before its command buffer (and the renderer's per-frame
     // buffers, rewritten in prepare) are reused.
     if (!wait())
+        return false;
+    if (readback && !readback_.handle() &&
+        !readback_.ensure(*ctx_, static_cast<VkDeviceSize>(width()) * height() * 4,
+                          VK_BUFFER_USAGE_TRANSFER_DST_BIT))
         return false;
     vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{};
@@ -172,6 +181,10 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
 
     renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
 
+    return true;
+}
+
+bool Offscreen::submit(Renderer& renderer, const Frame& frame, const FrameGeometry& geometry) {
     // The presenter may still be sampling the previous frame from this image in a command buffer
     // submitted earlier on the same queue: wait for those reads before drawing over it.
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -245,7 +258,6 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
 bool Offscreen::wait() {
     if (!pending_)
         return true;
-    pending_ = false;
     // One second is far longer than any frame takes; waiting for ever would turn a lost device
     // into a hung launcher with nothing on screen to say so.
     const auto wait_start = std::chrono::steady_clock::now();
@@ -256,11 +268,15 @@ bool Offscreen::wait() {
         error_ = "the GPU did not finish the frame within a second";
         return false;
     }
+    pending_ = false;
     return true;
 }
 
 bool Offscreen::copy_to_host() {
-    if (!ctx_ || !cmd_ || frames == 0 || !wait())
+    // Direct presentation needs no CPU copy until the first screenshot or CPU overlay.
+    if (!ctx_ || !cmd_ || frames == 0 || !wait() ||
+        !readback_.ensure(*ctx_, static_cast<VkDeviceSize>(width()) * height() * 4,
+                          VK_BUFFER_USAGE_TRANSFER_DST_BIT))
         return false;
     vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{};

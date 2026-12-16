@@ -283,7 +283,7 @@ public:
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
-                 key == "fps" || key == "frame_timing" || key == "latency"))
+                 key == "fps" || key == "frame_timing" || key == "frame_optimizations" || key == "latency"))
                 g_settings.set(key, kv.substr(eq + 1));
         }
         // The aspect flags decide the render target's shape, which the engine needs before it
@@ -320,6 +320,10 @@ public:
             else if (fps == "120")
                 args.push_back("--interpolate");
         }
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        if (g_settings.get_bool("frame_optimizations", true) && !has_flag(args, "--frame-optimizations"))
+            args.push_back("--frame-optimizations");
+#endif
         // Frame timing (docs/PACING.md): "display" (default) paces the game at the display's
         // rate when it is within 0.5 % of the game's, so a 60 Hz panel never repeats a frame;
         // "exact" keeps the Dreamcast's 59.94 Hz.
@@ -876,6 +880,9 @@ bool port_icon(const unsigned char** png, std::size_t* size) {
     return true;
 }
 Settings& settings() { return g_settings; }
+#ifdef __ANDROID__
+void apply_android_settings() { g_core.apply_live(); }
+#endif
 
 RegisterPort::RegisterPort(const PortInfo& info) { g_port = &info; }
 

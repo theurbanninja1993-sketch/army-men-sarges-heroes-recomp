@@ -19,7 +19,7 @@ struct Triangle {
     double dx, dy, constant, orientation, tolerance;
 };
 struct Surface {
-    std::vector<Triangle> triangles;
+    std::size_t begin, end;
     Box box;
 };
 double cross(Point a, Point b, Point c) {
@@ -29,9 +29,10 @@ bool overlap(Box a, Box b) {
     return std::max(a.x0, b.x0) < std::min(a.x1, b.x1) &&
            std::max(a.y0, b.y0) < std::min(a.y1, b.y1);
 }
-Surface surface(const Frame& frame, const Polygon& p) {
+Surface surface(const Frame& frame, const Polygon& p, std::vector<Triangle>& triangles) {
     Surface s;
     s.box = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    s.begin = triangles.size();
     for (std::uint32_t k = 2; k < p.count; ++k) {
         const auto& a = frame.vertices[p.first + k - 2];
         const auto& b = frame.vertices[p.first + k - 1];
@@ -59,22 +60,35 @@ Surface surface(const Frame& frame, const Polygon& p) {
                  std::max({double(a.y), double(b.y), double(c.y)})};
         s.box = {std::min(s.box.x0, t.box.x0), std::min(s.box.y0, t.box.y0),
                  std::max(s.box.x1, t.box.x1), std::max(s.box.y1, t.box.y1)};
-        s.triangles.push_back(t);
+        triangles.push_back(t);
     }
+    s.end = triangles.size();
     return s;
 }
 // 1: A is in front wherever the surfaces overlap; -1: B is in front;
 // 0: no shared area, effectively coplanar, or genuinely intersecting surfaces.
-int relation(const Surface& a, const Surface& b) {
+int relation(const Surface& a, const Surface& b, const std::vector<Triangle>& triangles) {
     if (!overlap(a.box, b.box))
         return 0;
     bool front = false, back = false;
-    for (const auto& ta : a.triangles)
-        for (const auto& tb : b.triangles) {
+    for (auto i = a.begin; i < a.end; ++i)
+        for (auto j = b.begin; j < b.end; ++j) {
+            const auto& ta = triangles[i];
+            const auto& tb = triangles[j];
             if (!overlap(ta.box, tb.box))
                 continue;
-            std::array<Point, 12> poly{}, next{};
-            std::copy(ta.points.begin(), ta.points.end(), poly.begin());
+            // Parallel depth planes inside the existing tolerance produce
+            // no edge, irrespective of the shape of their intersection.
+            const double tolerance = std::max(ta.tolerance, tb.tolerance);
+            if (ta.dx == tb.dx && ta.dy == tb.dy &&
+                std::abs(ta.constant - tb.constant) <= tolerance)
+                continue;
+            // Only read the live prefix. Swap buffers instead of copying
+            // both scratch polygons for each clipping edge.
+            Point buffers[2][12];
+            Point* poly = buffers[0];
+            Point* next = buffers[1];
+            std::copy(ta.points.begin(), ta.points.end(), poly);
             std::size_t count = 3;
             for (unsigned edge = 0; edge < 3 && count; ++edge) {
                 const auto v0 = tb.points[edge], v1 = tb.points[(edge + 1) % 3];
@@ -94,7 +108,7 @@ int relation(const Surface& a, const Surface& b) {
                     previous = current;
                     previous_side = side;
                 }
-                poly = next;
+                std::swap(poly, next);
                 count = added;
             }
             if (count < 3)
@@ -104,7 +118,6 @@ int relation(const Surface& a, const Surface& b) {
                 area += cross(poly[0], poly[k], poly[k + 1]);
             if (std::abs(area) < 1e-5)
                 continue;
-            const double tolerance = std::max(ta.tolerance, tb.tolerance);
             for (std::size_t k = 0; k < count; ++k) {
                 const double depth = (ta.dx - tb.dx) * poly[k].x + (ta.dy - tb.dy) * poly[k].y +
                                      ta.constant - tb.constant;
@@ -122,21 +135,63 @@ void order_translucent_overlaps(const Frame& frame, std::vector<const Polygon*>&
     const auto count = polygons.size();
     if (count < 2)
         return;
+    // Sorted sprite layers (fire, smoke, overlays) often have one constant
+    // depth per strip. In that case every possible dependency already goes
+    // forward, even if the screen rectangles overlap completely.
+    const auto flat_ordered = [&] {
+        float last = -INFINITY;
+        for (const auto* p : polygons) {
+            if (p->count < 3) continue;
+            const float z = frame.vertices[p->first].z;
+            if (!std::isfinite(z) || z < last) return false;
+            for (std::uint32_t k = 1; k < p->count; ++k)
+                if (frame.vertices[p->first + k].z != z) return false;
+            last = z;
+        }
+        return true;
+    };
+    if (flat_ordered()) return;
     std::vector<Surface> surfaces;
     surfaces.reserve(count);
+    // Keep one triangle buffer and one adjacency buffer for this list.
+    std::vector<Triangle> triangles;
+    std::size_t capacity = 0;
     for (const auto* p : polygons)
-        surfaces.push_back(surface(frame, *p));
-    std::vector<std::vector<std::size_t>> edges(count);
+        if (p->count > 2) capacity += p->count - 2;
+    triangles.reserve(capacity);
+    for (const auto* p : polygons)
+        surfaces.push_back(surface(frame, *p, triangles));
+    struct Edge { std::size_t after, next; };
+    std::vector<Edge> edges;
+    std::vector<std::size_t> heads(count, 0);
     std::vector<unsigned> degree(count, 0);
-    for (std::size_t i = 0; i < count; ++i)
-        for (std::size_t j = i + 1; j < count; ++j) {
-            const int order = relation(surfaces[i], surfaces[j]);
-            if (!order)
-                continue;
+    // Sweep left to right for large lists. Once the next left edge is
+    // past the current right edge, all remaining pairs are disjoint.
+    // Preserve the original argument order for the exact depth test.
+    std::vector<std::size_t> by_x(count);
+    for (std::size_t i = 0; i < count; ++i) by_x[i] = i;
+    const bool sweep = count >= 32;
+    if (sweep)
+        std::sort(by_x.begin(), by_x.end(), [&](auto a, auto b) {
+            return surfaces[a].box.x0 < surfaces[b].box.x0;
+        });
+    bool needs_reorder = false;
+    for (std::size_t a = 0; a < count; ++a) {
+        const auto left = by_x[a];
+        for (std::size_t b = a + 1; b < count; ++b) {
+            const auto right = by_x[b];
+            if (sweep && surfaces[right].box.x0 >= surfaces[left].box.x1) break;
+            const auto i = std::min(left, right), j = std::max(left, right);
+            const int order = relation(surfaces[i], surfaces[j], triangles);
+            if (!order) continue;
             const auto before = order > 0 ? j : i, after = order > 0 ? i : j;
-            edges[before].push_back(after);
+            needs_reorder |= before > after;
+            edges.push_back({after, heads[before]});
+            heads[before] = edges.size();
             ++degree[after];
         }
+    }
+    if (!needs_reorder) return;
     std::priority_queue<std::size_t, std::vector<std::size_t>, std::greater<std::size_t>> ready;
     for (std::size_t i = 0; i < count; ++i)
         if (!degree[i])
@@ -160,9 +215,11 @@ void order_translucent_overlaps(const Frame& frame, std::vector<const Polygon*>&
             continue;
         emitted[index] = true;
         result.push_back(polygons[index]);
-        for (auto after : edges[index])
+        for (auto e = heads[index]; e; e = edges[e - 1].next) {
+            const auto after = edges[e - 1].after;
             if (degree[after] && --degree[after] == 0 && !emitted[after])
                 ready.push(after);
+        }
     }
     polygons = std::move(result);
 }

@@ -42,7 +42,7 @@
   ],
   "exit_codes": {
     "2": "It couldn't read that game image. Use your own Dreamcast copy as .cdi, .gdi (with its track files beside it), .cue (with its .bin) or .chd.",
-    "3": "Unsupported disc revision, modified PAL game payload, or missing PAL runtime. PAL needs the matching preview package for your platform and the verified T9708D V1.001 disc. See README for supported hashes."
+    "3": "Unsupported disc revision, modified PAL game payload, or missing PAL runtime. PAL needs both runtime executables and the verified T9708D V1.001 disc. See README for supported hashes."
   },
   "settings": [
     {
@@ -112,12 +112,24 @@
     {
       "id": "controller_mode",
       "label": "Controller mode",
-      "help": "Classic keeps the Dreamcast's controls. Modern adds right-stick camera, RT fire, LT aim and left-stick strafing with RB.",
+      "help": "Classic keeps the Dreamcast's controls. Modern adds 360° movement, an independent camera, RT fire and LT aim. WASD follows Player 1.",
       "choices": [
         { "label": "Classic", "set": { "controller_mode": "classic" } },
         { "label": "Modern", "set": { "controller_mode": "modern" } }
       ],
       "defaults": { "controller_mode": "classic" }
+    },
+    {
+      "id": "modern_facing",
+      "label": "Modern facing",
+      "help": "Choose how the camera and character line up when you aim or fire.",
+      "choices": [
+        { "label": "Aim to view", "set": { "modern_facing": "aim_view" } },
+        { "label": "Fire to view", "set": { "modern_facing": "fire_view" } },
+        { "label": "Aim to Sarge", "set": { "modern_facing": "aim_sarge" } }
+      ],
+      "defaults": { "modern_facing": "aim_view" },
+      "when": { "controller_mode": "modern" }
     },
     {
       "id": "mouse_camera",

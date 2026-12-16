@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#ifdef __ANDROID__
+#include "dream/render/render_worker.h"
+#endif
 #include <iterator>
 #include <vector>
 
@@ -23,10 +26,18 @@ namespace dream::render::vk {
 
 namespace {
 
-// Vertex layout handed to the shaders: position (x, y, 1/w), texture coordinates, base colour and
-// offset colour as floats. Nine floats; unpacking the colours here keeps the shader simple and the
-// cost is a frame's worth of arithmetic on the CPU, which is nothing beside the draw calls.
-constexpr std::size_t kFloatsPerVertex = 3 + 2 + 4 + 4 + 1;  // ... + table fog factor
+// Strip batching uses normalized RGBA vertex attributes. The guest stores
+// ARGB, so swap red and blue on the way into little-endian vertex memory.
+struct PackedVertex {
+    float x, y, z, u, v;
+    std::uint32_t base, offset;
+    float fog;
+};
+static_assert(sizeof(PackedVertex) == 32);
+constexpr std::uint32_t rgba(std::uint32_t argb) {
+    return (argb & 0xff00ff00u) | ((argb & 255u) << 16) | ((argb >> 16) & 255u);
+}
+constexpr std::size_t kFloatsPerVertex = 3 + 2 + 4 + 4 + 1;
 
 // ISP/TSP instruction word (Flycast's ISP_TSP union): the fields that decide pipeline state.
 constexpr std::uint32_t isp_depth_mode(std::uint32_t isp) {
@@ -173,7 +184,9 @@ Renderer::~Renderer() {
     destroy();
 }
 
-bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
+bool Renderer::create(Context& ctx, VkRenderPass render_pass, bool enable_batch) {
+    const char* batch = std::getenv("DREAM_BATCH_STRIPS");
+    batch_strips_ = batch ? std::strcmp(batch, "1") == 0 : enable_batch;
     ctx_ = &ctx;
     render_pass_ = render_pass;
     vs_ = make_module(ctx.device(), geometry_vert, sizeof geometry_vert);
@@ -240,13 +253,19 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     binding.binding = 0;
     binding.stride = static_cast<std::uint32_t>(kFloatsPerVertex * sizeof(float));
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    const std::array<VkVertexInputAttributeDescription, 5> attributes{{
+    std::array<VkVertexInputAttributeDescription, 5> attributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, 3 * sizeof(float)},
         {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 5 * sizeof(float)},
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 9 * sizeof(float)},
         {4, 0, VK_FORMAT_R32_SFLOAT, 13 * sizeof(float)},
     }};
+    if (batch_strips_) {
+        binding.stride = sizeof(PackedVertex);
+        attributes[2] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(PackedVertex, base)};
+        attributes[3] = {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(PackedVertex, offset)};
+        attributes[4].offset = offsetof(PackedVertex, fog);
+    }
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
@@ -257,6 +276,7 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    ia.primitiveRestartEnable = batch_strips_;
 
     VkPipelineViewportStateCreateInfo vp{};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
@@ -384,6 +404,7 @@ void Renderer::prepare(VkCommandBuffer upload, const Frame& frame) {
 
 void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry& geometry,
                     VkExtent2D target) {
+    strip_draw_calls = 0;
     drawn_polygons = 0;
     drawn_vertices = 0;
     textured_polygons = 0;
@@ -402,28 +423,112 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             if (f == 0 || f == 3)
                 table_fog = true;
         }
-    staging_.resize(frame.vertices.size() * kFloatsPerVertex);
-    float* out = staging_.data();
-    for (const Vertex& v : frame.vertices) {
-        out[0] = v.x;
-        out[1] = v.y;
-        out[2] = v.z;
-        out[3] = v.u;
-        out[4] = v.v;
-        unpack_colour(v.base, out + 5);
-        unpack_colour(v.offset, out + 9);
-        out[13] = table_fog ? fog_table_value(geometry.fog, v.z) : 0.0f;
-        out += kFloatsPerVertex;
-    }
-    const VkDeviceSize bytes = staging_.size() * sizeof(float);
+    const VkDeviceSize bytes = frame.vertices.size() *
+        (batch_strips_ ? sizeof(PackedVertex) : kFloatsPerVertex * sizeof(float));
     // A ring of vertex buffers (dreamcomp): with renders pipelined, and with an interpolated
     // frame drawn beside each real one, the buffer a previous draw is still reading must not be
     // rewritten. Each target waits for its own previous frame, so four in rotation suffice.
+    HostBuffer& index_buffer = index_ring_[ring_next_];
     HostBuffer& vertices_ = vertex_ring_[ring_next_];
     ring_next_ = (ring_next_ + 1) % kVertexRing;
     if (!vertices_.ensure(*ctx_, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
         return;
-    vertices_.write(staging_.data(), static_cast<std::size_t>(bytes));
+    // Opaque geometry only in this step. Punch-through and translucent lists need the alpha test
+    // and the sorted pass, which are steps 4 and 5.
+    // The hardware draws the lists in a fixed order and the game relies on it: opaque geometry
+    // first, then punch-through (opaque with holes, so it can also write depth), then translucent
+    // blended over the result.
+    //
+    // Translucent polygons are sorted back to front per strip. That is the fallback the hardware
+    // does not need: a real PowerVR sorts per pixel, so two translucent surfaces that intersect
+    // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
+    // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
+    // and is right for all but intersecting transparency.
+    struct Item {
+        const Polygon* poly;
+        float depth;  // 1/w: larger is nearer
+        bool blended;
+        bool alpha_test;
+    };
+    std::vector<Item> items;
+    items.reserve(frame.polygon_count());
+    const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
+        for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
+            // Sort key (dreamcomp): the farthest point, as Flycast's sorter uses (minZ): a large
+            // strip reaching toward the camera must not be drawn over what lies in front of
+            // most of it.
+            float nearest = 1e30f;
+            if (blended)
+                for (std::uint32_t i = 0; i < p.count; ++i)
+                    nearest = std::min(nearest, frame.vertices[p.first + i].z);
+            items.push_back({&p, nearest, blended, alpha_test});
+        }
+    };
+    add_list(ListType::Opaque, false, false);
+    add_list(ListType::PunchThrough, false, true);
+    const std::size_t translucent_start = items.size();
+    add_list(ListType::Translucent, true, false);
+    // Back to front: the farthest surface has the smallest 1/w and must be drawn first.
+    std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(translucent_start), items.end(),
+                     [](const Item& a, const Item& b) { return a.depth < b.depth; });
+
+    // A scalar sort key can reverse overlapping layers viewed obliquely. Refine
+    // it using reciprocal depth over their shared screen area; true intersections
+    // still require per-pixel sorting and retain the fallback priority.
+#ifdef __ANDROID__
+    using Order = std::vector<const Polygon*>;
+    static thread_local RenderWorker<Order> sorter;
+    std::future<Order> sorting;
+    // Unlike an async future, a packaged task's future does not wait on
+    // destruction. Keep its borrowed frame alive even on an early return.
+    struct Join {
+        std::future<Order>& result;
+        ~Join() { if (result.valid()) result.wait(); }
+    } join{sorting};
+#endif
+    if (geometry.autosort && items.size() > translucent_start + 1) {
+        std::vector<const Polygon*> translucent;
+        for (std::size_t i = translucent_start; i < items.size(); ++i)
+            translucent.push_back(items[i].poly);
+#ifdef __ANDROID__
+        // Sort only CPU-side polygon references while the render thread packs
+        // vertices and records opaque draws. All Vulkan state stays on this
+        // thread. Reuse the sorting thread across frames.
+        if (batch_strips_ && translucent.size() >= 64 && sorter.start()) {
+            sorting = sorter.schedule(
+                [&frame, list = std::move(translucent)]() mutable {
+                    order_translucent_overlaps(frame, list);
+                    return std::move(list);
+                });
+        } else
+#endif
+        {
+            order_translucent_overlaps(frame, translucent);
+            for (std::size_t i = 0; i < translucent.size(); ++i)
+                items[translucent_start + i].poly = translucent[i];
+        }
+    }
+
+    // HostBuffer is persistently mapped and coherent. Stream directly into
+    // the frame's ring slot instead of building and copying a second array.
+    auto* out = static_cast<std::uint8_t*>(vertices_.mapped());
+    if (batch_strips_) {
+        for (const Vertex& v : frame.vertices) {
+            const PackedVertex packed{v.x, v.y, v.z, v.u, v.v, rgba(v.base), rgba(v.offset),
+                                      table_fog ? fog_table_value(geometry.fog, v.z) : 0.0f};
+            std::memcpy(out, &packed, sizeof packed);
+            out += sizeof packed;
+        }
+    } else {
+        for (const Vertex& v : frame.vertices) {
+            float data[kFloatsPerVertex] = {v.x, v.y, v.z, v.u, v.v};
+            unpack_colour(v.base, data + 5);
+            unpack_colour(v.offset, data + 9);
+            data[13] = table_fog ? fog_table_value(geometry.fog, v.z) : 0.0f;
+            std::memcpy(out, data, sizeof data);
+            out += sizeof data;
+        }
+    }
 
     // The guest draws to its own framebuffer size; the window may be any size, and the viewport
     // the caller set already stretches one to the other.
@@ -443,55 +548,6 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     const VkDeviceSize zero = 0;
     VkBuffer buffer = vertices_.handle();
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &zero);
-
-    // Opaque geometry only in this step. Punch-through and translucent lists need the alpha test
-    // and the sorted pass, which are steps 4 and 5.
-    // The hardware draws the lists in a fixed order and the game relies on it: opaque geometry
-    // first, then punch-through (opaque with holes, so it can also write depth), then translucent
-    // blended over the result.
-    //
-    // Translucent polygons are sorted back to front per strip. That is the fallback the hardware
-    // does not need: a real PowerVR sorts per pixel, so two translucent surfaces that intersect
-    // come out right and a per-strip sort cannot. Per-pixel sorting is a later refinement
-    // (docs/runtime-render.md); a per-strip sort is what most Dreamcast rendering used for years
-    // and is right for all but intersecting transparency.
-    struct Item {
-        const Polygon* poly;
-        float depth;  // 1/w: larger is nearer
-        bool blended;
-        bool alpha_test;
-    };
-    std::vector<Item> items;
-    const auto add_list = [&](ListType list, bool blended, bool alpha_test) {
-        for (const Polygon& p : frame.lists[static_cast<unsigned>(list)]) {
-            // Sort key (dreamcomp): the farthest point, as Flycast's sorter uses (minZ): a large
-            // strip reaching toward the camera must not be drawn over what lies in front of
-            // most of it.
-            float nearest = 1e30f;
-            for (std::uint32_t i = 0; i < p.count; ++i)
-                nearest = std::min(nearest, frame.vertices[p.first + i].z);
-            items.push_back({&p, nearest, blended, alpha_test});
-        }
-    };
-    add_list(ListType::Opaque, false, false);
-    add_list(ListType::PunchThrough, false, true);
-    const std::size_t translucent_start = items.size();
-    add_list(ListType::Translucent, true, false);
-    // Back to front: the farthest surface has the smallest 1/w and must be drawn first.
-    std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(translucent_start), items.end(),
-                     [](const Item& a, const Item& b) { return a.depth < b.depth; });
-
-    // A scalar sort key can reverse overlapping layers viewed obliquely. Refine
-    // it using reciprocal depth over their shared screen area; true intersections
-    // still require per-pixel sorting and retain the fallback priority.
-    if (geometry.autosort) {
-        std::vector<const Polygon*> translucent;
-        for (std::size_t i = translucent_start; i < items.size(); ++i)
-            translucent.push_back(items[i].poly);
-        order_translucent_overlaps(frame, translucent);
-        for (std::size_t i = 0; i < translucent.size(); ++i)
-            items[translucent_start + i].poly = translucent[i];
-    }
 
     // User tile clip (dreamcomp, as Flycast's SetTileClip): mode 2 scissors to the rectangle,
     // mode 3 discards inside it in the shader. Guest pixels to the target's.
@@ -513,12 +569,43 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         return r;
     };
     const bool clip_off = std::getenv("DREAM_NO_TILE_CLIP") != nullptr;
+    // Join consecutive strips only within one pipeline, descriptor, clip and push-constant
+    // state. Primitive restart preserves the winding at the beginning of each strip.
+    std::uint32_t* indices = nullptr;
+    std::uint32_t index_count = 0;
+    bool batch = batch_strips_ && frame.vertices.size() <= 0x00ffffffu;
+    if (batch) {
+        std::uint64_t capacity = items.size();
+        for (const auto& item : items) capacity += item.poly->count;
+        batch = capacity && capacity <= UINT32_MAX &&
+                index_buffer.ensure(*ctx_, capacity * sizeof(std::uint32_t),
+                                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        if (batch) {
+            indices = static_cast<std::uint32_t*>(index_buffer.mapped());
+            vkCmdBindIndexBuffer(cmd, index_buffer.handle(), 0, VK_INDEX_TYPE_UINT32);
+        }
+    }
+    std::uint32_t first_index = 0;
+    auto flush_strips = [&] {
+        const auto end = index_count;
+        if (end == first_index) return;
+        // Each strip ends with a restart marker. Omit the last marker from the draw.
+        vkCmdDrawIndexed(cmd, end - first_index - 1, 1, first_index, 0, 0);
+        ++strip_draw_calls;
+        first_index = end;
+    };
+    VkDescriptorSet bound_set = VK_NULL_HANDLE;
+    PushConstants previous_push{};
+    bool have_push = false;
     VkPipeline bound = VK_NULL_HANDLE;
     modifier_triangles = 0;
     bool volumes_drawn = false;
     for (std::size_t index = 0; index < items.size(); ++index) {
         const Item& item = items[index];
         if (!volumes_drawn && index == translucent_start) {
+            flush_strips();
+            have_push = false;
+            bound_set = VK_NULL_HANDLE;
             // After the opaque and punch-through lists, before the translucent one (Flycast).
             if (scissor_now.extent.width != target.width || scissor_now.extent.height != target.height ||
                 scissor_now.offset.x != 0 || scissor_now.offset.y != 0) {
@@ -526,6 +613,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                 scissor_now = full_scissor;
             }
             draw_modifier_volumes(cmd, frame, geometry, buffer);
+#ifdef __ANDROID__
+            if (sorting.valid()) {
+                const auto order = sorting.get();
+                for (std::size_t i = 0; i < order.size(); ++i)
+                    items[translucent_start + i].poly = order[i];
+            }
+#endif
             volumes_drawn = true;
             bound = VK_NULL_HANDLE;
         }
@@ -550,6 +644,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         if (!pipeline)
             continue;
         if (pipeline != bound) {
+            flush_strips();
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
         }
@@ -567,11 +662,14 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             if (tsp_ignore_texture_alpha(p.tsp))
                 push.mode |= 8;
             ++textured_polygons;
+        } else {
+            set = fallback_set_;
+        }
+        if (set && (!batch || set != bound_set)) {
+            flush_strips();
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0,
                                     nullptr);
-        } else if (fallback_set_) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1,
-                                    &fallback_set_, 0, nullptr);
+            bound_set = set;
         }
         // The offset colour exists only for textured polygons (Flycast reads it inside its texture
         // block; an untextured header's offset word is unused).
@@ -589,6 +687,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             if (want.offset.x != scissor_now.offset.x || want.offset.y != scissor_now.offset.y ||
                 want.extent.width != scissor_now.extent.width ||
                 want.extent.height != scissor_now.extent.height) {
+                flush_strips();
                 vkCmdSetScissor(cmd, 0, 1, &want);
                 scissor_now = want;
             }
@@ -606,12 +705,44 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         if (item.blended)
             ++blended_polygons;
         push.alpha_ref = geometry.alpha_ref;
-        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof push, &push);
-        vkCmdDraw(cmd, p.count, 1, p.first, 0);
+        if (!batch || !have_push || std::memcmp(&previous_push, &push, sizeof push) != 0) {
+            flush_strips();
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof push, &push);
+            previous_push = push;
+            have_push = true;
+        }
+        if (batch) {
+            // Strips emitted under the same header share every Vulkan
+            // binding. Keep their exact order and restart between strips.
+            const Polygon* strip = &p;
+            for (;;) {
+                for (std::uint32_t i = 0; i < strip->count; ++i)
+                    indices[index_count++] = strip->first + i;
+                indices[index_count++] = UINT32_MAX;
+                if (index + 1 == items.size() || index + 1 == translucent_start) break;
+                const Item& next = items[index + 1];
+                const Polygon& q = *next.poly;
+                if (next.alpha_test != item.alpha_test || next.blended != item.blended ||
+                    q.pcw != p.pcw || q.isp != p.isp || q.tsp != p.tsp || q.tcw != p.tcw ||
+                    q.tile_clip != p.tile_clip || q.clip_x0 != p.clip_x0 || q.clip_x1 != p.clip_x1 ||
+                    q.clip_y0 != p.clip_y0 || q.clip_y1 != p.clip_y1) break;
+                strip = &q;
+                ++index;
+                ++drawn_polygons;
+                drawn_vertices += q.count;
+                textured_polygons += (push.mode & 4) != 0;
+                punch_through_polygons += item.alpha_test;
+                blended_polygons += item.blended;
+            }
+        } else {
+            vkCmdDraw(cmd, p.count, 1, p.first, 0);
+            ++strip_draw_calls;
+        }
         ++drawn_polygons;
         drawn_vertices += p.count;
     }
+    flush_strips();
     vkCmdSetScissor(cmd, 0, 1, &full_scissor);
     if (!volumes_drawn)
         draw_modifier_volumes(cmd, frame, geometry, buffer);
@@ -940,6 +1071,7 @@ void Renderer::destroy() {
         set_layout_ = VK_NULL_HANDLE;
     }
     for (auto& b : vertex_ring_) b.destroy();
+    for (auto& b : index_ring_) b.destroy();
     if (layout_) {
         vkDestroyPipelineLayout(ctx_->device(), layout_, nullptr);
         layout_ = VK_NULL_HANDLE;

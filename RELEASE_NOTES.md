@@ -1,3 +1,31 @@
+# v0.1.8 — Mobile releases and 360° movement
+
+- **Android and iOS/iPadOS** get their first public builds with gamepad support, customizable touch controls, in-game settings and separate USA and European memory cards.
+- **Modern controls** now support 360° movement with the left stick, or eight directions with WASD. Look around independently with the right stick or mouse. Choose **Aim to view** (default), **Fire to view** or **Aim to Sarge** in Controls. Grenade aiming keeps the original gradual turning and range controls. Classic remains available.
+- **Windows and Linux** include the performance work from the previews, faster frame interpolation and a default-on **Frame optimizations** setting. Restart the game after changing it.
+- **European T9708D V1.001** support is included on all four platforms. This remains an English / 60 Hz preview. Confirm with A on the startup screen. Other languages and 50 Hz are unsupported.
+
+## Choose a download
+
+You need your own supported Dreamcast disc image. No game assets or disc images are included.
+
+| Platform | Download and setup |
+|---|---|
+| Windows 10/11 x64 | Extract the entire Windows ZIP. Run `army-men-sarges-heroes-recomp.exe` and choose your disc. |
+| Linux x86_64 | Extract the Linux archive and run `./army-men-sarges-heroes-recomp`. Requires glibc 2.39 or newer and Vulkan. |
+| Android | Install the signed ARM64 APK on Android 9 or newer with Vulkan 1.1. The release installs separately from the private prototype and has separate saves. |
+| iPhone and iPad | Sign and sideload the **unsigned IPA** with your own signing identity on iOS or iPadOS 16 or newer. Keep the same signing identity and app identifier for updates. Back up your saves first. |
+
+Desktop supports verified CDI, GDI, CUE/BIN and CHD images. **Mobile requires CHD.** Import your CHD, select a region and tap Play. Start at 1×, then adjust resolution with the gear. Touch controls start in Classic. Tap the screen once if the gear is hidden.
+
+## Testing and known issues
+
+The mobile builds are early releases. Testing focused on a foldable Android phone, the RG DS handheld and an iPad. Performance varies by device and scene. Complete campaign and multiplayer coverage is pending. Occasional PAL subtitle flicker, ultrawide flicker and slowdowns on some Windows systems remain open. If you encounter a problem, include your platform, hardware, disc region, level, settings and log in a [bug report](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/issues).
+
+[Supported revisions and controls](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/blob/v0.1.8/README.md) · [Android guide](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/blob/v0.1.8/android/README.md) · [iOS guide and matching source](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/tree/5ff3071315b07b7343f90e6e6a6c2f9deae9c0dc/ios)
+
+The source archives cover desktop and Android together, and iOS separately. SHA-256 checksums are included. This unofficial project was developed with extensive AI coding assistance and maintainer gameplay testing.
+
 # v0.1.7 — USA disc compatibility
 
 - Adds support for the USA GD-ROM executable with SHA-1

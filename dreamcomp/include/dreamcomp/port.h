@@ -30,6 +30,7 @@ struct PortInfo {
     const char* title = nullptr;  // shown in the window title and menus
     bool mouse_camera = false;   // expose native mouse mode and sensitivity in Controls
     const char* controller_help = nullptr;  // optional description of this port's modes
+    bool modern_facing = false;  // offer alternative Modern fire and aim directions
     bool controller_camera = false;  // expose Classic / Modern controller modes
     // Additional revisions selectable in the launcher, routed before the runtime boots.
     struct DiscVariant { const char* boot_sha1; const char* label; };

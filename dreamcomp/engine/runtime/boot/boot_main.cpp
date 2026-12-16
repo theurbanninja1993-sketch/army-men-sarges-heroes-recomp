@@ -17,7 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 #include <execinfo.h>
 #endif
 #include <ctime>
@@ -51,10 +51,23 @@
 #include "dream/translator/config/game_config.h"
 #ifdef DREAM_WITH_AUDIO
 #include "dream/audio/sink.h"
+#ifdef DREAM_ANDROID_AUDIO_LOG
+#include <android/log.h>
+#endif
 #endif
 #ifdef DREAM_WITH_RENDERER
 #include <thread>
+#ifdef DREAM_DRAW_WORKER
+#include "dream/render/render_worker.h"
+#ifdef DREAM_ANDROID_THREAD_PLACEMENT
+#include "thread_placement.h"
+#include "rgds_audio.h"
+#endif
+#endif
 
+#ifdef DREAM_ANDROID_PANEL
+#include "mobile_input.h"
+#endif
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
@@ -85,7 +98,7 @@ struct StopRun {
 // host stack and keeping those frames gives the guest call chain exactly, innermost first. Cheap,
 // and it needs nothing tracked while the run is going well.
 void print_guest_backtrace() {
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
     void* frames[64];
     const int n = ::backtrace(frames, 64);
     char** names = ::backtrace_symbols(frames, n);
@@ -350,6 +363,27 @@ struct Pacing {
 struct Live {
     Live(dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) : memory_(memory), pvr_(pvr) {}
     Pacing pacing;
+    bool frame_opts = false, spare_ready = false, dual = false, second = false;
+#ifdef DREAM_REUSE_DIRECT_FRAMES
+    bool reuse_direct = true;
+#else
+    bool reuse_direct = false;
+#endif
+    std::uint64_t reused = 0, secondary_draws = 0, strip_calls = 0;
+
+    // Only reuse the interpolation slot when no inserted frames are requested.
+    // Bound the extra colour/depth memory on large and ultrawide desktops.
+    void configure_secondary(std::uint32_t w, std::uint32_t h) {
+        if (!spare_ready || std::uint64_t(w) * h > 10u * 1024 * 1024)
+            return;
+        dual = interp_off.create(window.context(), w, h);
+        if (!dual) {
+            std::fprintf(stderr, "window: using one render target: %s\n", interp_off.error().c_str());
+            interp_off.destroy();
+        }
+    }
+    dream::render::vk::Offscreen& current_target() { return second ? interp_off : offscreen; }
+    dream::render::vk::Presenter& current_presenter() { return second ? interp_presenter : presenter; }
 
     // `scale` multiplies the resolution the geometry is drawn at. The frame is resampled back to
     // the guest's own framebuffer on the way into video memory, so a higher setting sharpens the
@@ -381,6 +415,10 @@ struct Live {
         if (w == offscreen.width() && h == offscreen.height())
             return;
         vkDeviceWaitIdle(window.context().device());
+        presenter.forget_view();
+        interp_presenter.forget_view();
+        if (dual) interp_off.destroy();
+        second = dual = false;
         const bool readback = offscreen.readback;
         offscreen.destroy();
         offscreen.readback = readback;
@@ -396,7 +434,9 @@ struct Live {
             interp_current = false;
             have_prev = false;
         }
+        configure_secondary(w, h);
         await_render = true;
+        repeat_budget = 0;
         std::printf("window: render target now %ux%u (aspect %.3f)\n", w, h,
                     static_cast<double>(render_aspect_));
     }
@@ -419,6 +459,7 @@ struct Live {
         }
         if (fullscreen)
             window.set_fullscreen(true);
+        offscreen.lazy_readback = interp_off.lazy_readback = frame_opts;
         if (!offscreen.create(window.context(), w, h)) {
             error = offscreen.error();
             return false;
@@ -439,7 +480,7 @@ struct Live {
         }
         // The renderer's pipelines are built against the offscreen render pass, not the window's:
         // that is where the geometry is drawn.
-        if (!renderer.create(window.context(), offscreen.render_pass())) {
+        if (!renderer.create(window.context(), offscreen.render_pass(), frame_opts)) {
             error = renderer.error();
             return false;
         }
@@ -453,6 +494,19 @@ struct Live {
             error = interp_presenter.error();
             return false;
         }
+        presenter.fast_filter = interp_presenter.fast_filter = frame_opts;
+        // Leave DXGI low-latency queueing, readback and interpolation cadence intact.
+        if (frame_opts && !window.flips() && !interpolate && !writeback && !offscreen.readback) {
+            reuse_direct = true;
+            spare_ready = interp_presenter.create(window.context(), window.render_pass());
+            if (!spare_ready)
+                std::fprintf(stderr, "window: spare presenter unavailable: %s\n",
+                             interp_presenter.error().c_str());
+            configure_secondary(w, h);
+        }
+        std::printf("frame optimizations: %s, batch %s, alternate targets %s, reuse %s\n",
+                    frame_opts ? "on" : "off", renderer.batching() ? "on" : "off",
+                    dual ? "on" : "off", reuse_direct && !interpolate ? "on" : "off");
         counter_presenter.overlay_layer = true;
         if (!counter_presenter.create(window.context(), window.render_pass())) {
             error = counter_presenter.error();
@@ -489,6 +543,10 @@ struct Live {
     // The guest has handed the hardware a display list. Draw it, then put the result where the
     // hardware would have put it.
     void render(const std::vector<std::uint32_t>& stream) {
+#ifdef DREAM_DRAW_WORKER
+        finish_draw();
+#endif
+        repeat_budget = 0;
         // Keep both source lists so an F11 capture can reproduce the inserted frame.
         if (interpolate) previous_stream = std::move(last_stream);
         last_stream = stream;
@@ -513,6 +571,14 @@ struct Live {
         // Palette memory is re-read every render but only invalidates the cache when it has
         // actually changed, which is rare; dropping it every frame would decode every texture
         // every frame.
+        const bool use_second = dual && !second;
+        auto& target = use_second ? interp_off : offscreen;
+        // The LRU protects the previous draw. Wait for the one before that
+        // before evicting textures, then reuse its command buffer and fence.
+        if (dual && !target.wait()) {
+            std::fprintf(stderr, "render: %s\n", target.error().c_str());
+            return;
+        }
         renderer.textures().begin_frame();  // LRU eviction between renders (dreamcomp)
         // Textures the guest has overwritten since the last render are decoded again (dreamcomp;
         // Flycast write-protects texture pages for the same reason). DREAM_NO_VRAM_INVALIDATE=1
@@ -546,22 +612,70 @@ struct Live {
                 } else if (interp_off.render(renderer, interp_frame, geometry)) {
                     interp_ready = true;
                     interp_current = true;
+                    strip_calls += renderer.strip_draw_calls;
                     ++interp_rendered;
                 }
             }
             prev_frame = frame;
             have_prev = true;
         }
-        await_render = false;
         renderer.set_text_control(pvr_.reg(0x0E4));
-        if (!offscreen.render(renderer, frame, geometry)) {
+        // Capture FB_W_SOF1 before the guest can change the target.
+        target_valid_ = describe_target(pending_target_);
+#ifdef DREAM_DRAW_WORKER
+        // Texture uploads and extension hooks above see live guest memory.
+        // Only immutable decoded geometry and private Vulkan state are used
+        // after prepare. Small menu frames rarely cover the wakeup cost.
+        if (!writeback && !offscreen.readback && !interpolate &&
+            frame.vertices.size() >= 2048 && worker_.start()) {
+            if (!offscreen.prepare(renderer, frame)) {
+                complete_draw(false, offscreen);
+                return;
+            }
+            pending_draw_ = worker_.schedule([this] {
+                return offscreen.submit(renderer, decoder.frame(), geometry);
+            });
+            return;
+        }
+#endif
+        const bool drawn = target.render(renderer, frame, geometry);
+        if (drawn) {
+            second = use_second;
+            if (second) ++secondary_draws;
+        }
+        complete_draw(drawn, target);
+    }
+
+#ifdef DREAM_DRAW_WORKER
+#ifdef DREAM_ANDROID_THREAD_PLACEMENT
+    void place_threads() { placement_.apply(worker_); }
+#endif
+    void finish_draw() {
+#ifdef DREAM_ASYNC_PRESENT
+        // Called before every draw, present, retarget and shutdown. At most
+        // one job owns the queue. Failed presents never grant duplicate reuse.
+        if (pending_present_.valid()) {
+            if (pending_present_.get())
+                repeat_budget = 2;
+            else
+                window.recreate_swapchain();
+        }
+#endif
+        if (pending_draw_.valid()) complete_draw(pending_draw_.get(), offscreen);
+    }
+#endif
+
+    void complete_draw(bool ok, const dream::render::vk::Offscreen& target) {
+        if (!ok) {
             if (!reported_error) {
                 reported_error = true;
-                std::fprintf(stderr, "render: %s\n", offscreen.error().c_str());
+                std::fprintf(stderr, "render: %s\n", target.error().c_str());
             }
             return;
         }
-        write_back();
+        await_render = false;
+        strip_calls += renderer.strip_draw_calls;
+        if (target_valid_) write_back(pending_target_);
         ++rendered;
     }
 
@@ -579,16 +693,16 @@ struct Live {
 
     // Where the frame went, and optionally the frame itself. The address is always worked out,
     // because presentation needs to know which buffer holds what the renderer drew.
-    void write_back() {
+    bool describe_target(dream::render::FramebufferInfo& target) const {
         dream::render::FramebufferInfo display;
         std::uint32_t w = kGuestWidth, h = kGuestHeight;
         if (dream::render::describe_framebuffer(pvr_.reg_block(), display)) {
             w = display.width;
             h = display.height;
         }
-        dream::render::FramebufferInfo target;
-        if (!dream::render::describe_write_framebuffer(pvr_.reg_block(), w, h, target))
-            return;
+        return dream::render::describe_write_framebuffer(pvr_.reg_block(), w, h, target);
+    }
+    void write_back(const dream::render::FramebufferInfo& target) {
         target_address = target.address;
         if (!rendered_into(target.address) && targets_.size() < 8)
             targets_.push_back(target.address);
@@ -618,13 +732,23 @@ struct Live {
     // lose them). Returns false when the user has closed the window.
     bool poll_input() {
         input_polled = true;
+#ifdef DREAM_ANDROID_PANEL
+        army::mobile::current = army::mobile::touch.poll();
+#endif
         return window_open = window.poll();
     }
 
     // Vertical blank: show what the video hardware would be scanning out, and read the keyboard.
     // Returns false when the user has closed the window.
     bool present(std::uint64_t frame, std::uint64_t guest_cycles) {
+#ifdef DREAM_DRAW_WORKER
+        finish_draw();
+#endif
         guest_frame = frame;
+        // Only a successful direct present can authorize reuse. An early
+        // return (disabled display, missing surface, etc.) invalidates it.
+        const unsigned remaining = repeat_budget;
+        repeat_budget = 0;
         if (!input_polled)
             poll_input();
         input_polled = false;
@@ -668,6 +792,20 @@ struct Live {
         const bool overlay_up = overlay_open();
         // An open overlay owns the keyboard and pads; the game keeps running with them released.
         window.set_game_input_blocked(overlay_up);
+        // The same offscreen image is still on the compositor. Keep the
+        // vblank, input and audio clocks running but avoid another acquire
+        // and submission. Refresh at least every third tick for surface
+        // changes even if the game stops drawing entirely.
+        const bool reusable = reuse_direct && renderer_frame && !offscreen.readback && !interpolate &&
+            !overlay_up && !menu.is_open() && !show_fps && screenshot_at.empty() && !capture_at;
+        const bool inspection = reusable && (window.pressed(dream::render::vk::Control::ToggleFps) ||
+            window.pressed(dream::render::vk::Control::Screenshot) ||
+            window.pressed(dream::render::vk::Control::Capture));
+        if (remaining && reusable && !inspection) {
+            ++reused;
+            repeat_budget = remaining - 1;
+            return true;
+        }
         if (interpolate && interp_ready && from_renderer && !offscreen.readback &&
             !menu.is_open() && !overlay_up) {
             interp_ready = false;
@@ -737,7 +875,7 @@ struct Live {
         const bool direct =
             from_renderer && !offscreen.readback && !menu.is_open() && !cpu_overlay;
         const std::uint32_t* source =
-            direct ? nullptr : (from_renderer ? offscreen.pixels() : pixels.data());
+            direct ? nullptr : (from_renderer ? current_target().pixels() : pixels.data());
         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
         // picture. Deliberately not into the buffers screenshot() and capture() read: F12 and F11
         // are meant to produce the game's own pixels, which is what makes one comparable with
@@ -776,6 +914,41 @@ struct Live {
             overlay_presenter.upload(cmd, overlay_px, overlay_w, overlay_h);
             overlay_dirty = false;
         }
+#ifdef DREAM_ASYNC_PRESENT
+        // Acquire and poll on the SDL thread. Once acquired, ordinary direct
+        // frames need only the two private Vulkan targets. Do not move any
+        // guest memory, input, screenshots or swapchain rebuilds to the worker.
+        if (reusable && direct && !writeback && !inspection && worker_.start()) {
+            pending_present_ = worker_.schedule([this, cmd, image] {
+                return submit_window(cmd, image, true, false, false);
+            });
+        } else
+#endif
+        {
+            if (!submit_window(cmd, image, direct, gpu_counter, overlay_px != nullptr))
+                window.recreate_swapchain();
+            else if (reusable)
+                repeat_budget = 2;
+        }
+        last_present = std::chrono::steady_clock::now();
+        ++presented;
+        if (window.pressed(dream::render::vk::Control::ToggleFps)) {
+            show_fps = !show_fps;
+            fps_mark = {};  // start the next average fresh rather than from whenever it last ran
+        }
+        if (window.pressed(dream::render::vk::Control::Screenshot))
+            screenshot();
+        if (window.pressed(dream::render::vk::Control::Capture))
+            capture();
+        if (screenshot_at.count(presented))
+            screenshot();
+        if (capture_at && presented == capture_at)
+            capture();
+        return true;
+    }
+
+    bool submit_window(VkCommandBuffer cmd, std::uint32_t image, bool direct,
+                       bool gpu_counter, bool draw_overlay) {
         VkClearValue clears[2]{};
         clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         clears[1].depthStencil = {0.0f, 0};
@@ -797,31 +970,15 @@ struct Live {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         if (direct)
-            presenter.draw_view(cmd, offscreen.sampled_view(), offscreen.width(), offscreen.height(),
-                                window.extent());
+            current_presenter().draw_view(cmd, current_target().sampled_view(), offscreen.width(),
+                                          offscreen.height(), window.extent());
         else
             presenter.draw(cmd, window.extent());
         if (gpu_counter) counter_presenter.draw(cmd, window.extent());
-        if (overlay_px)
+        if (draw_overlay)
             overlay_presenter.draw(cmd, window.extent());
         vkCmdEndRenderPass(cmd);
-        if (!window.end_frame(image))
-            window.recreate_swapchain();
-        last_present = std::chrono::steady_clock::now();
-        ++presented;
-        if (window.pressed(dream::render::vk::Control::ToggleFps)) {
-            show_fps = !show_fps;
-            fps_mark = {};  // start the next average fresh rather than from whenever it last ran
-        }
-        if (window.pressed(dream::render::vk::Control::Screenshot))
-            screenshot();
-        if (window.pressed(dream::render::vk::Control::Capture))
-            capture();
-        if (screenshot_at.count(presented))
-            screenshot();
-        if (capture_at && presented == capture_at)
-            capture();
-        return true;
+        return window.end_frame(image);
     }
 
     // What the player is pressing, as a Maple controller sees it. The buttons are active low.
@@ -832,8 +989,22 @@ struct Live {
     // produces the extremes it always did, because a digital source reads a full 1.0.
     void read_controls(dream::maple::ControllerState& pad, unsigned player = 0) const {
         using dream::render::PadControl;
+#ifdef DREAM_ANDROID_PANEL
+        using namespace army::mobile;
+        dream::render::GamepadSample virtual_pad;
+        if (player == 0 && current.active && !paused) {
+            virtual_pad = map_touch(current.pad);
+        }
+        auto pad_value = [&](PadControl c) {
+            return std::max(window.pad_value(player, c), virtual_pad.controls[static_cast<unsigned>(c)]);
+        };
+        auto pad_held = [&](PadControl c) {
+            return window.pad_held(player, c) || virtual_pad.controls[static_cast<unsigned>(c)] > 0.5f;
+        };
+#else
         auto pad_held = [&](PadControl c) { return window.pad_held(player, c); };
         auto pad_value = [&](PadControl c) { return window.pad_value(player, c); };
+#endif
         std::uint16_t held = 0;
         if (pad_held(PadControl::Up))
             held |= dream::maple::kUp;
@@ -1102,7 +1273,7 @@ struct Live {
         if (!f)
             return;
         std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
-        const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
+        const std::uint32_t* src = from_renderer ? current_target().pixels() : pixels.data();
         const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t p = src[i];
@@ -1196,6 +1367,7 @@ struct Live {
     float render_aspect_ = 0.0f, want_render_aspect = 0.0f;
     unsigned want_scale = 0;  // dreamcomp: a scale asked for at run time, 0: none
     bool await_render = false;
+    unsigned repeat_budget = 0;
     bool interpolate_only_above_60 = false;
     dream::render::vk::Offscreen interp_off;
     dream::render::Frame prev_frame, interp_frame;
@@ -1269,6 +1441,18 @@ private:
     dream::mem::DcMemory& memory_;
     const dream::pvr::Core& pvr_;
     std::vector<std::uint32_t> targets_;  // every buffer the renderer has drawn into
+    dream::render::FramebufferInfo pending_target_;
+    bool target_valid_ = false;
+#ifdef DREAM_DRAW_WORKER
+#ifdef DREAM_ASYNC_PRESENT
+    std::future<bool> pending_present_;
+#endif
+#ifdef DREAM_ANDROID_THREAD_PLACEMENT
+    dream::host::ThreadPlacement placement_;
+#endif
+    std::future<bool> pending_draw_;
+    dream::render::RenderWorker<bool> worker_;  // destroyed first, joins even during exception unwinding
+#endif
 };
 #endif  // DREAM_WITH_RENDERER
 
@@ -1672,6 +1856,7 @@ void usage(const char* argv0, std::FILE* out) {
         "  --interpolate          draw a blended frame between two game frames (needs a display\n"
         "                         above 60 Hz to be seen; docs/INTERPOLATION.md in dreamcomp)\n"
         "  --interpolate-auto     the same, only when the window's display is above 60 Hz\n"
+        "  --frame-optimizations  experimental batching, image scaling and direct frame reuse\n"
         "  --sync-display         pace at the display's rate when it is within 0.5%% of the\n"
         "                         game's (60 Hz for a 59.94 Hz game: +0.1%% speed, no repeats)\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
@@ -1858,6 +2043,7 @@ int main(int argc, char** argv) {
     bool soft_clip = false;    // --soft-clip (dreamcomp): round loud peaks off instead of clipping
     bool fullscreen = false;              // --fullscreen (dreamcomp); Alt+Enter toggles
     bool interpolate_frames = false;      // --interpolate (dreamcomp): a blended frame between renders
+    bool frame_optimizations = false;
     bool interpolate_auto = false;        // --interpolate-auto: only on displays above 60 Hz
     bool sync_display = false;            // --sync-display (dreamcomp): pace at the display's rate
     std::string vmu;                  // --vmu FILE: a 128 KB memory-card image in the standard
@@ -2056,6 +2242,8 @@ int main(int argc, char** argv) {
             fullscreen = true;
         else if (!std::strcmp(argv[i], "--interpolate"))
             interpolate_frames = true;
+        else if (!std::strcmp(argv[i], "--frame-optimizations"))
+            frame_optimizations = true;
         else if (!std::strcmp(argv[i], "--interpolate-auto"))
             interpolate_auto = true;
         else if (!std::strcmp(argv[i], "--sync-display"))
@@ -2418,7 +2606,38 @@ int main(int argc, char** argv) {
                     scripted.push_back({frame, n.bit});
         }
     }
+#ifdef DREAM_WITH_AUDIO
+    dream::audio::Sink sink;
+#ifdef DREAM_ANDROID_THREAD_PLACEMENT
+    army::rgds::EndingClock ending_clock;
+    if (dream::host::ThreadPlacement::supported()) {
+        sink.target = army::rgds::gameplay_target;
+        sink.prebuffer = true;
+    }
+#endif
+#endif
     sys.spg.on_vblank_out = [&] {
+#if defined(DREAM_WITH_AUDIO) && defined(DREAM_ANDROID_THREAD_PLACEMENT)
+        if (sink.prebuffer) {
+            army::rgds::update_audio(sys.memory, sink);
+#ifdef DREAM_ANDROID_AUDIO_LOG
+            if (sink.minimum_queue != ~0u && sys.spg.frames() % 120 == 0) {
+                char line[256];
+                std::snprintf(line, sizeof line,
+                              "tick=%llu target=%u queue=%u min=%u low=%llu empty=%llu dropped=%llu ratio=%.5f extended=%llu",
+                              static_cast<unsigned long long>(sys.spg.frames()), sink.target,
+                              sink.queued_samples(), sink.minimum_queue,
+                              static_cast<unsigned long long>(sink.near_empty),
+                              static_cast<unsigned long long>(sink.underruns),
+                              static_cast<unsigned long long>(sink.dropped), static_cast<double>(sink.ratio),
+                              static_cast<unsigned long long>(sink.extended_frames));
+                std::printf("RGDS audio %s\n", line);
+                __android_log_write(ANDROID_LOG_INFO, "SargeAudio", line);
+                sink.minimum_queue = ~0u;
+            }
+#endif
+        }
+#endif
         for (auto* e : dream::host::extensions()) e->on_vblank(sys);
         if (!scripted.empty()) {
             const std::uint64_t f = sys.spg.frames();
@@ -2480,6 +2699,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<Live> live;
     if (window_mode) {
         live = std::make_unique<Live>(sys.memory, pvr);
+        live->frame_opts = frame_optimizations;
         live->writeback = writeback;
         live->interpolate = interpolate_frames || interpolate_auto;
         live->interpolate_only_above_60 = interpolate_auto && !interpolate_frames;
@@ -2573,6 +2793,13 @@ int main(int argc, char** argv) {
                 return false;
             };
             lp->window.controller_camera_player = [lp](unsigned player, float x, float y, bool active) {
+#ifdef DREAM_ANDROID_PANEL
+                const auto& touch = army::mobile::current;
+                if (!player && (touch.rx != 0 || touch.ry != 0)) {
+                    x = touch.rx; y = touch.ry; active = true;
+                }
+                active = active && !army::mobile::paused;
+#endif
                 active = active && !lp->menu.is_open() && !lp->overlay_open();
                 for (auto* e : dream::host::extensions())
                     e->on_controller_camera_player(player, active ? x : 0, active ? y : 0, active);
@@ -2711,6 +2938,19 @@ int main(int argc, char** argv) {
                 std::printf("paused by an extension at frame %llu\n",
                             static_cast<unsigned long long>(sys.spg.frames()));
                 while (ext_paused()) {
+#ifdef DREAM_ANDROID_PANEL
+                    if (army::mobile::paused) {
+#ifdef DREAM_DRAW_WORKER
+                        live->finish_draw();
+#endif
+                        // Android draws its own views above the last Vulkan image.
+                        // Keep pumping SDL lifecycle events without redrawing the scene.
+                        for (auto* e : dream::host::extensions()) e->on_paused_tick();
+                        if (!live->poll_input()) throw StopRun{"the window was closed"};
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                        continue;
+                    }
+#endif
                     for (auto* e : dream::host::extensions()) e->on_paused_tick();
                     if (!live->last_stream.empty()) {
                         const std::vector<std::uint32_t> stream = live->last_stream;
@@ -2807,6 +3047,13 @@ int main(int argc, char** argv) {
             const auto now = std::chrono::steady_clock::now();
             const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(frame_s / sync.factor));
+#if defined(DREAM_WITH_AUDIO) && defined(DREAM_ANDROID_THREAD_PLACEMENT)
+            if (sink.prebuffer && (sink.target == army::rgds::dialogue_target || sink.prime_clip) &&
+                !phased && sink.is_open())
+                ending_clock.adjust(due, now, step, sink);
+            else
+                ending_clock.reset();
+#endif
             // A stall of more than a few frames (loading, the window dragged) is not caught up:
             // the frames that took too long are gone, and sprinting would only stutter the audio.
             if (!phased) {
@@ -2816,14 +3063,28 @@ int main(int argc, char** argv) {
                 else
                     due += step;
                 if (due > now) {
-                    pacing_sleep_until(due);
+                    if (live->frame_opts) {
+                        // Use the native high-resolution wait on Windows. Linux
+                        // bounds the active part of a timer wait to 120 microseconds.
+#ifdef _WIN32
+                        precise_sleep_until(due);
+#else
+                        const auto wake = due - std::chrono::microseconds(120);
+                        if (wake > now) pacing_sleep_until(wake);
+                        while (std::chrono::steady_clock::now() < due)
+                            std::atomic_signal_fence(std::memory_order_acq_rel);
+#endif
+                    } else {
+                        pacing_sleep_until(due);
+                    }
                     live->pacing.slept(due);
                 }
             }
             read_pads();
             live->pacing.vblank(sys.spg.frames(), live->renderer.textures().decoded,
                                 live->renderer.pipelines, g_render_ns,
-                                live->renderer.textures().decode_ns, live->offscreen.fence_wait_ns,
+                                live->renderer.textures().decode_ns,
+                                live->offscreen.fence_wait_ns + live->interp_off.fence_wait_ns,
                                 live->window.fence_wait_ns);
         };
     }
@@ -2844,7 +3105,6 @@ int main(int argc, char** argv) {
     // Playback follows the window by default: a run with a picture should have sound, and a
     // headless run is usually being measured, where a device consuming at its own rate would pace
     // the guest rather than the other way round.
-    dream::audio::Sink sink;
     const bool want_audio = !no_audio && (audio || window_mode);
     if (want_audio) {
         if (sink.open())
@@ -3173,6 +3433,9 @@ int main(int argc, char** argv) {
         const char* e = std::getenv("DREAM_SINGLE_THREAD");
         return e && *e && *e != '0';
     }();
+#ifdef DREAM_ANDROID_THREAD_PLACEMENT
+    if (live && single_thread) live->place_threads();
+#endif
     if (live && !single_thread) {
         live->window.set_threaded(true);
         std::atomic<bool> guest_done{false};
@@ -3186,6 +3449,16 @@ int main(int argc, char** argv) {
     } else
 #endif
         run_title();
+#ifdef DREAM_DRAW_WORKER
+    if (live) {
+        try {
+            live->finish_draw();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "render: %s\n", e.what());
+            rc = 1;
+        }
+    }
+#endif
     for (auto* e : dream::host::extensions()) e->on_stop(sys, stop);
     const double host_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -3297,6 +3570,10 @@ int main(int argc, char** argv) {
                                       : 0.0,
                 static_cast<unsigned long long>(live->interp_jumped),
                 live->interp_rendered ? live->interp_ms / static_cast<double>(live->rendered) : 0.0);
+        std::printf("optimization counters: %llu strip draws, %llu secondary draws, %llu reused presentations\n",
+                    static_cast<unsigned long long>(live->strip_calls),
+                    static_cast<unsigned long long>(live->secondary_draws),
+                    static_cast<unsigned long long>(live->reused));
         live->pacing.report();
         live->sync.report();
         std::printf("textures: %u decoded in %.1f ms, uploads recorded in %.1f ms, %llu dropped "

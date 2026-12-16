@@ -7,6 +7,10 @@
 
 #include <cstring>
 
+#if defined(__ANDROID__) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace dream::pvr {
 
 // ---- Ta ----------------------------------------------------------------------------------------
@@ -58,7 +62,15 @@ void Ta::reset() noexcept {
 
 void Ta::feed(const std::uint32_t words[8]) {
     ++chunks;
-    stream.insert(stream.end(), words, words + 8);
+    // The packet size is fixed. Avoid the generic range-insert path for
+    // every vertex and allow the compiler to emit a single 32-byte copy.
+    const auto offset = stream.size();
+    stream.resize(offset + 8);
+    std::memcpy(stream.data() + offset, words, 8 * sizeof(*words));
+    consume(words[0]);
+}
+
+void Ta::consume(std::uint32_t pcw) {
     // Second halves of 64-byte parameters carry no control word.
     switch (state_) {
         case kPlhv32:
@@ -76,7 +88,6 @@ void Ta::feed(const std::uint32_t words[8]) {
         default:
             break;
     }
-    const std::uint32_t pcw = words[0];
     const unsigned type = para_type(pcw);
     switch (type) {
         case kEndOfList: {
@@ -227,6 +238,61 @@ void Core::fifo_word(std::uint32_t addr, std::uint32_t value) {
     }
 }
 
+bool Core::try_vertices(const std::uint32_t* words, std::uint32_t count) {
+    if (!seen_ta_data_ || ta.state_ != Ta::kPlv32 || ta.current_list >= 5 ||
+        !count || count > 0x800000u / 32) return false;
+    for (std::uint32_t i = 0; i < count; ++i)
+        if (para_type(words[8 * i]) != kVertex) return false;
+    ta.stream.insert(ta.stream.end(), words, words + 8 * count);
+    auto& list = ta.lists[ta.current_list];
+    list.vertices += count;
+    list.chunks += count;
+    ta.chunks += count;
+    regs_[kTaItpCurrent >> 2] += 32 * count;
+    return true;
+}
+
+// TA DMA is synchronous. Batch the stream copy, but retain the packet
+// parser and stop at every potential callback. A list-end handler must see
+// exactly the stream prefix and cursor it would see with individual writes,
+// and it can change the RAM still to be transferred.
+void Core::write_ta_dma(const std::uint8_t* src, std::uint32_t chunks) {
+    while (chunks) {
+        std::uint32_t run = 0;
+        if (seen_ta_data_) {
+            for (; run < chunks; ++run) {
+                std::uint32_t pcw;
+                std::memcpy(&pcw, src + 32 * run, sizeof pcw);
+                const auto type = para_type(pcw);
+                if (type == kEndOfList) break;
+                if (type == kVertex && ta.state_ == Ta::kPlv32 && ta.current_list < 5) {
+                    auto& list = ta.lists[ta.current_list];
+                    ++list.vertices;
+                    ++list.chunks;
+                } else {
+                    ta.consume(pcw);
+                }
+            }
+        }
+        if (run) {
+            const auto first = ta.stream.size();
+            ta.stream.resize(first + 8 * run);
+            std::memcpy(ta.stream.data() + first, src, 32 * run);
+            ta.chunks += run;
+            regs_[kTaItpCurrent >> 2] += 32 * run;
+            src += 32 * run;
+            chunks -= run;
+        }
+        if (chunks) {
+            std::uint32_t words[8];
+            std::memcpy(words, src, sizeof words);
+            write_burst(kFifoBase, words);
+            src += 32;
+            --chunks;
+        }
+    }
+}
+
 void Core::write_burst(std::uint32_t addr, const std::uint32_t* words) {
     if (addr >= kFifoBase && addr < kYuvBase) {
         if (!seen_ta_data_) {
@@ -238,6 +304,21 @@ void Core::write_burst(std::uint32_t addr, const std::uint32_t* words) {
         regs_[kTaItpCurrent >> 2] += 32;
         return;
     }
+    if (addr >= kYuvBase && addr <= kTexBase - 32 && yuv_fill_ <= yuv_mb_.size() - 32) {
+        std::memcpy(yuv_mb_.data() + yuv_fill_, words, 32);
+        yuv_words += 8;
+        yuv_fill_ += 32;
+        if (yuv_fill_ == yuv_mb_.size()) {
+            yuv_fill_ = 0;
+            yuv_macroblock();
+        }
+        return;
+    }
+    if (addr >= kTexBase && addr <= kFifoEnd - 32) {
+        memory_.write_texture_burst(addr & 0x00fffffcu, words);
+        texture_words += 8;
+        return;
+    }
     for (unsigned i = 0; i < 8; ++i) write(addr + 4 * i, words[i], 4);
 }
 
@@ -247,11 +328,8 @@ void Core::write_burst(std::uint32_t addr, const std::uint32_t* words) {
 // TA_YUV_TEX_BASE into the 64-bit view of texture memory as the texture path above does.
 void Core::yuv_word(std::uint32_t value) {
     ++yuv_words;
-    for (unsigned b = 0; b < 4; ++b) {
-        if (yuv_fill_ >= yuv_mb_.size())
-            break;
-        yuv_mb_[yuv_fill_++] = static_cast<std::uint8_t>(value >> (8 * b));
-    }
+    std::memcpy(yuv_mb_.data() + yuv_fill_, &value, sizeof(value));
+    yuv_fill_ += 4;
     if (yuv_fill_ < yuv_mb_.size())
         return;
     yuv_fill_ = 0;
@@ -270,6 +348,24 @@ void Core::yuv_macroblock() {
     const std::uint8_t* u = yuv_mb_.data();
     const std::uint8_t* v = u + 64;
     const std::uint8_t* y = v + 64;
+#if defined(__ANDROID__) && defined(__aarch64__)
+    // Chroma is shared by two rows. Join the left and right 8x8 luma
+    // tiles, then interleave U/Y0/V/Y1 in the converter's byte order.
+    for (unsigned pair = 0; pair < 8; ++pair) {
+        const auto chroma = vzip_u8(vld1_u8(u + 8 * pair), vld1_u8(v + 8 * pair));
+        const auto uv = vcombine_u8(chroma.val[0], chroma.val[1]);
+        const auto* left = y + (pair / 4) * 128 + (pair % 4) * 16;
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto luma = vcombine_u8(vld1_u8(left + i * 8), vld1_u8(left + i * 8 + 64));
+            std::uint32_t words[8];
+            const uint8x16x2_t pixels{{uv, luma}};
+            vst2q_u8(reinterpret_cast<std::uint8_t*>(words), pixels);
+            const unsigned row = pair * 2 + i;
+            memory_.write_texture_burst(base + (mby * 16 + row) * pitch + mbx * 32, words);
+            texture_words += 8;
+        }
+    }
+#else
     // Y sample at (x, row) within the macroblock, picking the right 8x8 block.
     const auto luma = [y](unsigned x, unsigned row) -> std::uint32_t {
         const unsigned block = (row >= 8 ? 2u : 0u) + (x >= 8 ? 1u : 0u);
@@ -277,17 +373,19 @@ void Core::yuv_macroblock() {
     };
 
     for (unsigned row = 0; row < 16; ++row) {
+        std::uint32_t words[8];
         for (unsigned x = 0; x < 16; x += 2) {
             const unsigned c = (row >> 1) * 8 + (x >> 1);  // chroma is half resolution both ways
             const std::uint32_t word = static_cast<std::uint32_t>(u[c]) | (luma(x, row) << 8) |
                                        (static_cast<std::uint32_t>(v[c]) << 16) |
                                        (luma(x + 1, row) << 24);
-            const std::uint32_t off = base + (mby * 16 + row) * pitch + (mbx * 16 + x) * 2;
-            memory_.write32(0x04000000u | (off & 0x00FFFFFCu), word);
-            ++texture_words;
+            words[x >> 1] = word;
         }
+        memory_.write_texture_burst(base + (mby * 16 + row) * pitch + mbx * 32, words);
+        texture_words += 8;
     }
 
+#endif
     if (++yuv_index_ >= mbs_x * mbs_y)
         yuv_index_ = 0;  // the guest reprograms base/ctrl per frame; wrap rather than run off
     regs_[kTaYuvTexCnt >> 2] = yuv_index_;

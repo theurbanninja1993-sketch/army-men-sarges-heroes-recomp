@@ -69,7 +69,15 @@ DcMemory::DcMemory()
 }
 
 void DcMemory::map_mmio(std::uint32_t lo, std::uint32_t hi, MmioHandler* h) {
+    // Mappings are append-only and the first match wins. A partial mapping
+    // registered earlier must retain priority even inside a later full range.
+    const bool covers_ta = lo <= kTaBegin && hi >= kTaEnd &&
+        std::none_of(phys_mmio_.begin(), phys_mmio_.end(), [](const Range& r) {
+            return r.lo < kTaEnd && r.hi > kTaBegin;
+        });
     phys_mmio_.push_back({lo, hi, h});
+    if (covers_ta)
+        ta_fifo_ = h;
 }
 
 void DcMemory::map_p4(std::uint32_t lo, std::uint32_t hi, MmioHandler* h) {
@@ -174,8 +182,21 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
     return t;
 }
 
+// An unaligned multi-byte access can straddle the end of a physical
+// RAM allocation. Resolve the bytes separately so the next guest address
+// reaches its own mirror or device, including during journal replay.
+static bool crosses_ram_end(std::uint32_t a, unsigned width) {
+    return Memory::is_ram(a) && (a & (DcMemory::kRamSize - 1)) > DcMemory::kRamSize - width;
+}
+
 template <typename T>
 T DcMemory::load(std::uint32_t a) {
+    if (crosses_ram_end(a, sizeof(T))) [[unlikely]] {
+        std::uint64_t bits = 0;
+        for (unsigned i = 0; i < sizeof(T); ++i)
+            bits |= static_cast<std::uint64_t>(read8_slow(a + i)) << (8 * i);
+        return static_cast<T>(bits);
+    }
     const Target t = resolve(a, sizeof(T), false);
     if (t.kind == Target::kBytes) {
         T v;
@@ -195,6 +216,11 @@ T DcMemory::load(std::uint32_t a) {
 
 template <typename T>
 void DcMemory::store(std::uint32_t a, T v) {
+    if (crosses_ram_end(a, sizeof(T))) [[unlikely]] {
+        for (unsigned i = 0; i < sizeof(T); ++i)
+            write8_slow(a + i, static_cast<std::uint8_t>(v >> (8 * i)));
+        return;
+    }
     const Target t = resolve(a, sizeof(T), true);
     if (t.kind == Target::kBytes) {
         if (journaling) {
@@ -217,6 +243,18 @@ void DcMemory::store(std::uint32_t a, T v) {
             journal_saw_device = true;
         t.mmio->write(t.mmio_addr, static_cast<std::uint32_t>(v), sizeof(T));
     }
+}
+
+void DcMemory::write_texture_burst(std::uint32_t offset, const std::uint32_t* words) {
+    const auto pos = offset & (kVramSize - 1);
+    if (!journaling && !tracing_writes() && pos <= kVramSize - 32) {
+        auto* dest = vram_.get() + pos;
+        std::memcpy(dest, words, 32);
+        mark_vram(dest, 32);
+        return;
+    }
+    for (unsigned i = 0; i < 8; ++i)
+        write32(0x04000000u | ((offset + 4 * i) & 0x00fffffcu), words[i]);
 }
 
 void DcMemory::undo_journal() {
@@ -265,6 +303,12 @@ std::uint32_t DcMemory::read32_slow(std::uint32_t a) {
     return load<std::uint32_t>(a);
 }
 std::uint64_t DcMemory::read64_slow(std::uint32_t a) {
+    if (crosses_ram_end(a, sizeof(std::uint64_t))) [[unlikely]] {
+        std::uint64_t bits = 0;
+        for (unsigned i = 0; i < sizeof(std::uint64_t); ++i)
+            bits |= static_cast<std::uint64_t>(read8_slow(a + i)) << (8 * i);
+        return static_cast<std::uint64_t>(bits);
+    }
     const Target t = resolve(a, 8, false);
     if (t.kind == Target::kBytes) {
         std::uint64_t v;
@@ -308,6 +352,11 @@ void DcMemory::write32_slow(std::uint32_t a, std::uint32_t v) {
     store<std::uint32_t>(a, v);
 }
 void DcMemory::write64_slow(std::uint32_t a, std::uint64_t v) {
+    if (crosses_ram_end(a, sizeof(std::uint64_t))) [[unlikely]] {
+        for (unsigned i = 0; i < sizeof(std::uint64_t); ++i)
+            write8_slow(a + i, static_cast<std::uint8_t>(v >> (8 * i)));
+        return;
+    }
     const Target t = resolve(a, 8, true);
     if (t.kind == Target::kBytes) {
         const std::uint32_t lo = static_cast<std::uint32_t>(v);
@@ -342,6 +391,18 @@ void DcMemory::sq_flush(std::uint32_t a) {
     const unsigned n = (a >> 5) & 1;
     const std::uint32_t dest = (qacr_[n] << 24) | (a & 0x03FFFFE0u);
     const std::uint32_t* words = sq_[n];
+    if (fast_stores && (dest >> 26) == 3) {
+        std::memcpy(fast_ram + (dest & (kRamSize - 1)), words, 32);
+        return;
+    }
+    if (ta_fifo_ && dest >= kTaBegin && dest < kTaEnd) {
+        if (on_device_access)
+            on_device_access();
+        if (journaling)
+            journal_saw_device = true;
+        ta_fifo_->write_burst(dest, words);
+        return;
+    }
     const Target t = resolve(dest, 4, true);
     if (t.kind == Target::kBytes) {
         if (journaling)

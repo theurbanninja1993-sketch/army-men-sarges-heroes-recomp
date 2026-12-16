@@ -17,6 +17,7 @@ struct SwitchTable {
     std::uint8_t entry_size = 4;         // 1, 2 or 4 bytes
     bool relative_to_pc = false;         // braf: target = jump_pc + 4 + entry
     bool relative_to_table = false;      // jmp with add: target = table + entry
+    std::uint32_t case_alias = 0;        // bits present in live table entries but absent from labels
     std::vector<std::uint32_t> targets;  // resolved code addresses, in table order
 };
 

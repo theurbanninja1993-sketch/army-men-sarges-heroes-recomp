@@ -1,4 +1,4 @@
-# Classic and Modern controller modes (2026-10-21)
+# Classic and Modern controller modes
 
 Escape → Controls → Controller mode → Classic / Modern → Apply. The setting saves
 as `controller_mode=classic|modern`; Classic is the default. Keyboard/mouse camera options remain separate. Classic bindings are preserved;
@@ -6,10 +6,10 @@ Modern uses the contextual gameplay profile described below.
 
 - Classic preserves the original left-stick turning and movement. The right stick
   does not drive the native camera.
-- Modern uses the left stick for forward/back movement (hold right bumper for
-  sideways strafing) and the right stick for horizontal
-  turning and vertical look. Camera yaw and the actor's authoritative heading stay
-  together, so firing follows the camera, as with native mouse look.
+- Modern movement is relative to the camera. The left stick supplies an
+  angle and speed. WASD follows player one’s mode. The right stick or mouse
+  can orbit independently while standing or moving. The default aligns Sarge with the view when aiming and keeps hip fire along his heading.
+  Classic touch remains the mobile default and is independent of pad mode.
 - Right-stick input uses the controller bindings' configured deadzone, rescales its
   remaining range and squares it for finer aiming near center. Maximum rates are
   180 degrees/second horizontally and 90 vertically. Rates use guest 59.94 Hz and
@@ -20,6 +20,21 @@ Modern uses the contextual gameplay profile described below.
   disconnection release right-stick input. Applying a mode change clears pending
   stick motion.
 
+## Modern facing
+
+The setting `modern_facing` is global and applies to Modern inputs only. Apply
+changes live. Classic pad and touch layouts retain their original mappings.
+
+| Stored value | Behavior |
+|---|---|
+| `aim_view` (default) | Hip fire follows the actor. Entering aim aligns him to the view. |
+| `fire_view` | Both firing and aiming align him to the view. |
+| `aim_sarge` | Hip fire follows the actor. Entering aim aligns the camera to his heading. |
+
+Style 3 samples the actor's yaw once on pressing aim while the follow camera
+is active. Held aim continues to accept mouse and right-stick input. All three
+styles preserve the native zoom controls.
+
 ## Implementation
 
 Port `src/mouse_camera.cpp` reuses the native follow/targeting camera hook for the
@@ -29,10 +44,16 @@ settings callback. `src/armymensh.cpp` opts into the Controls menu capability.
 
 `patches/dreamcomp-controller-camera.patch` adds an opt-in host extension input
 API, SDL player-one right-stick sampling, and the Classic/Modern menu row. Modern
-reserves right-stick axes from any Dreamcast control bindings. A contextual input mapper now handles Modern gameplay actions; the earlier
-automatic left-stick strafe behavior has been replaced by the bumper modifier. Other players keep their existing input path.
+reserves right-stick axes from any Dreamcast control bindings. The mapping is resolved per player.
 
-## Verification
+The camera hook temporarily supplies the view yaw to the native orbit calculation.
+The movement hook supplies the actor-to-camera angle for the current and previous
+steering samples during forward motion. This preserves the native acceleration,
+collision and animation paths during sideways and reverse runs. Both overrides
+are scoped to the call because a guest task switch can skip an exit hook.
+
+## Original coupled camera tests (historical)
+
 
 Deterministic native first-mission scenarios cover Classic no-op, both look
 directions, targeting mode, mouse settings independence, pitch clamping, no cinematic motion leaking into gameplay, and native pause suppression:
@@ -68,12 +89,13 @@ the user's saved controller mode remains unchanged.
 | Aim | Left trigger | Right mouse button |
 | Zoom in/out while aiming | D-pad up/down | W/S while RMB held |
 | Quick zoom while aiming | Right bumper | Shift while RMB held |
-| Strafe | Hold right bumper outside aim, then left stick sideways | Existing A/D outside aim |
+| Move | Left stick in any direction | WASD |
+| Strafe while firing | Left stick sideways | A/D |
 | Port settings menu | Select/Back, either mode | Escape |
 
-Controller left-stick horizontal input is ignored without RB and while aiming.
-RB sends the original native R-trigger action: strafe outside aim, quick zoom
-inside aim. RT sends native X (fire), X sends native B (weapon), and B sends
+The Modern profile caps diagonal speed at full stick deflection. While firing,
+a sideways input engages the original strafe action in style 2. While aiming, RB activates
+quick zoom. RT sends native X (fire), X sends native B (weapon), and B sends
 native Y (prone). During aim, D-pad up/down send native Y/A and stop sending
 their original directional actions; face A/B do not accidentally change zoom.
 Forward/back controller movement remains on the left stick.
@@ -112,7 +134,7 @@ cc -shared -fPIC tools/test_keyboard_input_shim.c -o /tmp/army-input-shim.so $(p
 LD_PRELOAD=/tmp/army-input-shim.so ARMY_INPUT_SHIM=1 ./build/tools/armymensh_controls_tests --window
 ```
 
-All pass, including Classic RT unchanged, game-menu B unchanged, RB-gated
+These checks cover Classic RT, game-menu B, camera-relative movement, firing while
 strafing, LT-only D-pad zoom, RMB+W/S without movement, immediate RMB+Shift,
 no accidental aim quick zoom from A/D, and normal W after RMB release.
 The nine native camera scenarios also pass after these changes. Engine patch:

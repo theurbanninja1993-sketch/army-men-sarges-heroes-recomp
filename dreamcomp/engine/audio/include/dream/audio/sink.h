@@ -5,13 +5,14 @@
 // same clock, and everything awkward about audio output follows from that: run the guest faster
 // than real time and samples pile up, slower and the device runs dry.
 //
-// This is deliberately a queue and not a resampler. The launcher already paces the guest against
+// SDL handles device resampling. The launcher already paces the guest against
 // the wall clock in windowed mode, so the two rates agree to within the jitter of a frame; the sink
 // only has to absorb that jitter and say plainly when it could not. A title that needs more than
 // that will show up as a non-zero dropped or starved count, which is the signal to do something
 // cleverer rather than a reason to do it now.
 #pragma once
 
+#include "dream/audio/clip_buffer.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -54,16 +55,31 @@ public:
     // far below what anyone hears as pitch) to hold the queue at `target` samples. Dropping is
     // kept for the case rate control cannot fix, such as the guest having been paused.
     unsigned target = 3072;   // ~70 ms at 44.1 kHz: room for a slow frame, short enough for sync
+    // Optional startup buffer. Queue real samples before starting playback
+    // and replenish a depleted queue at the existing capped correction rate.
+    bool prebuffer = false;
+    // Optional clip buffering with prebuffer enabled. A new nonzero ID
+    // arms one refill after digital silence and permits overlap-add
+    // extension if the queue runs low. Zero restores normal playback.
+    unsigned prime_clip = 0;
+    std::uint64_t extended_frames = 0;
     float max_skew = 0.005f;
     bool rate_control = true;
 
     std::uint64_t pushed = 0, dropped = 0, blocks = 0, underruns = 0;
+    // SDL's resampler can retain a few frames after running out of playable
+    // data. Count near-empty observations separately from confirmed zeros.
+    std::uint64_t near_empty = 0;
+    unsigned minimum_queue = ~0u;
     float ratio = 1.0f;  // the playback ratio last set
     const std::string& error() const noexcept { return error_; }
 
 private:
-    static constexpr std::size_t kBlockFrames = 512;  // stereo frames per send
+    static constexpr std::size_t kBlockFrames = ClipBuffer::frames;  // stereo frames per send
 
+    bool priming_ = false;
+    unsigned clip_ = 0;
+    ClipBuffer clip_buffer_;
     SDL_AudioStream* stream_ = nullptr;
     std::vector<std::int16_t> block_;
     unsigned rate_ = 44100;

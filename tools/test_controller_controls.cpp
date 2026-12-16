@@ -23,10 +23,22 @@ int main(int argc, char** argv) {
     result=army_modern_controls(p);
     check(value(result,PadControl::Y)==1 && value(result,PadControl::B)==0,"B goes prone, does not change weapon");
     p={}; p.controls[index(PadControl::StickLeft)]=1;
-    result=army_modern_controls(p);
-    check(value(result,PadControl::StickLeft)==0,"sideways stick alone is ignored");
-    p.right_bumper=true; result=army_modern_controls(p);
-    check(value(result,PadControl::StickLeft)==1 && value(result,PadControl::RightTrigger)==1,"RB enables strafe");
+    ArmyMove movement;
+    result=army_modern_controls(p,&movement);
+    check(movement.offset()==-90.f && value(result,PadControl::StickUp)==1 &&
+          value(result,PadControl::StickLeft)==0,"left walks at -90 degrees");
+    p.controls[index(PadControl::StickDown)]=1;
+    result=army_modern_controls(p,&movement);
+    check(std::abs(movement.offset()+135.f)<.001f && value(result,PadControl::StickUp)==1,"back-left speed capped");
+    p.controls[index(PadControl::StickDown)]=0;
+    p.controls[index(PadControl::RightTrigger)]=1;
+    result=army_modern_controls(p,&movement);
+    check(std::abs(movement.offset()+90.f)<.001f && value(result,PadControl::StickUp)==1 &&
+          value(result,PadControl::RightTrigger)==0,"default hip fire follows Sarge");
+    result=army_modern_controls(p,&movement,ArmyFacing::FireToView);
+    check(movement.offset()==0 && value(result,PadControl::StickLeft)==1 && value(result,PadControl::RightTrigger)==1,"hip fire aligns and strafes");
+    p.controls[index(PadControl::RightTrigger)]=0;
+    p.right_bumper=true;
     p.controls[index(PadControl::LeftTrigger)]=1;
     p.controls[index(PadControl::Up)]=1; result=army_modern_controls(p);
     check(value(result,PadControl::Y)==1 && value(result,PadControl::Up)==0,"LT+dpad up zooms in");
@@ -92,9 +104,9 @@ int main(int argc, char** argv) {
     reset();SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_EAST,true);poll();
     check(v(PadControl::Y)==1 && v(PadControl::B)==0,"SDL B prone mapping");
     reset();SDL_SetJoystickVirtualAxis(joystick,SDL_GAMEPAD_AXIS_LEFTX,32767);poll();
-    check(v(PadControl::StickRight)==0 && v(PadControl::RightTrigger)==0,"SDL no unmodified strafe/turn");
+    check(v(PadControl::StickRight)==0 && v(PadControl::StickUp)==1 && v(PadControl::RightTrigger)==0,"SDL free movement without RB");
     SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true);poll();
-    check(v(PadControl::StickRight)==1 && v(PadControl::RightTrigger)==1,"SDL RB strafe");
+    check(v(PadControl::StickUp)==1 && v(PadControl::RightTrigger)==0,"SDL RB alone does not engage native turn");
     SDL_SetJoystickVirtualAxis(joystick,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,32767);
     SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_DPAD_UP,true);poll();
     check(v(PadControl::Y)==1 && v(PadControl::Up)==0 && v(PadControl::StickRight)==0 && v(PadControl::RightTrigger)==1,"SDL aim zoom plus RB quick zoom");
@@ -128,6 +140,25 @@ int main(int argc, char** argv) {
         check(v(PadControl::RightTrigger)==0,"SDL Shift outside aim unchanged");
         SDL_setenv_unsafe("ARMY_INPUT_KEYS","w",1);poll();
         check(v(PadControl::StickUp)==1 && v(PadControl::Y)==0,"SDL W movement restored after aim");
+        ArmyMove keyboard_move;
+        window.keyboard_map=[&](const KeyboardSample& raw,GamepadSample& mapped) {
+            if (raw.aiming) mapped=army_aim_keyboard(raw);
+            else mapped.controls=raw.controls;
+            keyboard_move=army_free_move(mapped);
+            return true;
+        };
+        SDL_setenv_unsafe("ARMY_INPUT_KEYS","d",1);poll();
+        check(v(PadControl::StickUp)==1 && v(PadControl::RightTrigger)==0 &&
+              std::abs(keyboard_move.offset()-90.f)<.001f,"Modern D runs right without native strafe");
+        SDL_setenv_unsafe("ARMY_INPUT_KEYS","s,a",1);poll();
+        check(v(PadControl::StickUp)==1 && v(PadControl::StickDown)==0 &&
+              std::abs(keyboard_move.offset()+135.f)<.001f,"Modern S+A runs diagonally at capped speed");
+        SDL_setenv_unsafe("ARMY_INPUT_KEYS","r,w,shift",1);poll();
+        check(keyboard_move.aiming && v(PadControl::Y)==1 && v(PadControl::RightTrigger)==1 &&
+              v(PadControl::StickUp)==0,"Modern scoped zoom preserves W and Shift");
+        SDL_setenv_unsafe("ARMY_INPUT_KEYS","",1);poll();
+        check(!keyboard_move.moving() && !keyboard_move.aligned(),"Modern releases all keys");
+        window.keyboard_map={};
     }
     window.set_game_input_blocked(false);
     SDL_JoystickID extra_ids[3]{};

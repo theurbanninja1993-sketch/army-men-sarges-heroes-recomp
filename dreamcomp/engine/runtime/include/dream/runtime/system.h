@@ -42,7 +42,15 @@ public:
     // Installs this system as the ABI hook target (one system at a time).
     void install();
 
+    // Advance a run of TA store-queue writes as one only if no device event
+    // or custom callback can observe the intermediate state.
+    bool try_ta_vertices(std::uint32_t dest, const std::uint32_t* words,
+                         std::uint32_t count, std::uint64_t last_pref);
+
     void on_poll(sh4::Ctx& c, ::dream::Memory& m) override;
+#ifdef DREAM_GUEST_RETURNS
+    void on_guest_poll(sh4::Ctx& c, ::dream::Memory& m) override;
+#endif
     void on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) override;
     void on_rte(sh4::Ctx& c, ::dream::Memory& m) override;
     void on_untranslated(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t target) override;
@@ -79,6 +87,9 @@ public:
     std::uint64_t interpreter_runs = 0, interpreted_instructions = 0, interpreter_native_calls = 0;
 
 private:
+#ifdef DREAM_GUEST_RETURNS
+    bool defer_switch_ = false;
+#endif
     void enter_exception(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t vector_offset);
     void arm_next_poll(sh4::Ctx& c) noexcept;
 };

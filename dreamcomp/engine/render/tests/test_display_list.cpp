@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "dream/render/display_list.h"
+#include "dream/render/translucent_sort.h"
 #include "dream/runtime/pvr/core.h"
 
 #include "doctest.h"
@@ -57,6 +58,30 @@ void packed_vertex(Stream& s, float x, float y, float z, u32 colour, bool end) {
     p.para_type = 7;
     p.end_of_strip = end ? 1u : 0u;
     s.chunk({p.word(), f2u(x), f2u(y), f2u(z), 0, 0, colour, 0});
+}
+
+// A sprite header stays active for any number of quads. Count vertex
+// parameters under that header using only the independent runtime parser.
+// Inspecting raw PCWs here would misread the second half of 64-byte packets.
+u32 feed_runtime(dream::pvr::Ta& ta, const std::vector<u32>& words) {
+    ta.reset();
+    bool sprite = false;
+    u32 quads = 0;
+    for (std::size_t i = 0; i + 8 <= words.size(); i += 8) {
+        const auto before = ta.lists;
+        ta.feed(&words[i]);
+        for (std::size_t j = 0; j < ta.lists.size(); ++j) {
+            const auto& a = before[j];
+            const auto& b = ta.lists[j];
+            if (a.sprites != b.sprites)
+                sprite = true;
+            if (a.polygons != b.polygons || a.modvols != b.modvols || a.ends != b.ends)
+                sprite = false;
+            if (sprite && a.vertices != b.vertices)
+                ++quads;
+        }
+    }
+    return quads;
 }
 
 }  // namespace
@@ -387,6 +412,25 @@ TEST_CASE("display list: a sprite becomes a four-vertex quad with the fourth cor
     }
 }
 
+TEST_CASE("display list: one sprite header can submit several quads") {
+    Stream s;
+    Pcw header, vertex;
+    header.para_type = 5;
+    vertex.para_type = 7;
+    s.chunk({header.word(), 0, 0, 0, 0xFFFFFFFFu});
+    for (int i = 0; i < 2; ++i) {
+        s.chunk({vertex.word(), 0, 0, f2u(1), f2u(1), 0, f2u(1), f2u(1)});
+        s.chunk({f2u(1), f2u(1), 0, f2u(1)});
+    }
+    dream::pvr::Ta ta;
+    CHECK(feed_runtime(ta, s.words) == 2);
+    CHECK(ta.lists[0].sprites == 1);
+    DisplayList dl;
+    s.feed(dl);
+    CHECK(dl.frame().sprites == 2);
+    CHECK(dl.frame().vertices.size() == 8);
+}
+
 TEST_CASE("display list: modifier volumes decode to triangles, not strips") {
     Stream s;
     Pcw header;
@@ -472,13 +516,11 @@ TEST_CASE("display list: agrees with the runtime's independent parser on a captu
     dl.feed_stream(words.data(), words.size());
 
     dream::pvr::Ta ta;
-    ta.reset();
-    for (std::size_t i = 0; i + 8 <= words.size(); i += 8) ta.feed(&words[i]);
+    const auto ta_sprites = feed_runtime(ta, words);
 
-    std::uint32_t ta_polygons = 0, ta_sprites = 0, ta_vertices = 0;
+    std::uint32_t ta_polygons = 0, ta_vertices = 0;
     for (const auto& l : ta.lists) {
         ta_polygons += l.polygons;
-        ta_sprites += l.sprites;
         ta_vertices += l.vertices;
     }
     CHECK(ta.invalid == 0);
@@ -527,4 +569,130 @@ TEST_CASE("polygon_tiles tells a mapped texture from a repeated one") {
     Polygon truncated = quad(0.0f, 0.0f, 1.0f, 1.0f);
     truncated.count = 400;
     CHECK(polygon_tiles(frame, truncated) == false);
+}
+
+TEST_CASE("packed textured runs agree with individual packets across strips and headers") {
+    Stream s;
+    for (u32 offset : {0u, 1u}) {
+        Pcw header;
+        header.texture = 1;
+        header.offset = offset;
+        s.chunk({header.word()});
+        for (u32 i = 0; i < 8; ++i) {
+            Pcw v;
+            v.para_type = 7;
+            v.end_of_strip = i == 2 || i == 7;
+            const auto x = static_cast<float>(i);
+            s.chunk({v.word(), f2u(x + 1.f), f2u(2.f * x), f2u(0.5f + x),
+                     f2u(x / 8.f), f2u(x / 16.f), 0xff000000u + i, 0x80112233u + i});
+        }
+    }
+    s.chunk({0});
+    DisplayList reference;
+    for (std::size_t i = 0; i < s.words.size(); i += 8) reference.feed(s.words.data() + i);
+    const auto& expected = reference.frame();
+    REQUIRE(expected.strips == 4);
+    for (std::size_t split = 0; split <= s.words.size(); split += 8) {
+        DisplayList dl;
+        dl.feed_stream(s.words.data(), split);
+        dl.feed_stream(s.words.data() + split, s.words.size() - split);
+        const auto& f = dl.frame();
+        CHECK(f.min_z == expected.min_z);
+        CHECK(f.max_z == expected.max_z);
+        REQUIRE(f.lists[0].size() == expected.lists[0].size());
+        for (std::size_t j = 0; j < f.lists[0].size(); ++j) {
+            CHECK(f.lists[0][j].first == expected.lists[0][j].first);
+            CHECK(f.lists[0][j].count == expected.lists[0][j].count);
+            CHECK(f.lists[0][j].pcw == expected.lists[0][j].pcw);
+        }
+        REQUIRE(f.vertices.size() == expected.vertices.size());
+        for (std::size_t j = 0; j < f.vertices.size(); ++j) {
+            const auto& a = f.vertices[j];
+            const auto& b = expected.vertices[j];
+            CHECK(a.x == b.x);
+            CHECK(a.y == b.y);
+            CHECK(a.z == b.z);
+            CHECK(a.u == b.u);
+            CHECK(a.v == b.v);
+            CHECK(a.base == b.base);
+            CHECK(a.offset == b.offset);
+        }
+    }
+}
+
+TEST_CASE("large translucent lists retain stable order across separated groups") {
+    Frame f;
+    std::vector<const Polygon*> order;
+    // Each pair overlaps internally. The next pair just touches its neighbour.
+    // Input runs right to left, with the nearer polygon first in each pair.
+    for (int i = 20; i > 0; --i) {
+        const float x = 8.f * static_cast<float>(i);
+        for (float z : {1.f, 0.5f}) {
+            Polygon p;
+            p.first = static_cast<u32>(f.vertices.size());
+            p.count = 3;
+            f.vertices.push_back({x, 0, z});
+            f.vertices.push_back({x + 8, 0, z});
+            f.vertices.push_back({x, 8, z});
+            f.lists[2].push_back(p);
+        }
+    }
+    for (const auto& p : f.lists[2]) order.push_back(&p);
+    order_translucent_overlaps(f, order);
+    REQUIRE(order.size() == 40);
+    for (std::size_t i = 0; i < order.size(); ++i)
+        CHECK(order[i] == &f.lists[2][i ^ 1]);
+}
+
+TEST_CASE("translucent strips retain coplanar ties and dependencies on later triangles") {
+    Frame f;
+    auto& list = f.lists[2];
+    auto strip = [&](float x, float z, float last_z) {
+        Polygon p;
+        p.first = static_cast<u32>(f.vertices.size());
+        p.count = 4;
+        f.vertices.push_back({x, 0, z});
+        f.vertices.push_back({x + 8, 0, z});
+        f.vertices.push_back({x, 8, z});
+        f.vertices.push_back({x + 8, 8, last_z});
+        list.push_back(p);
+    };
+    // Only the second triangle of strip 0 is nearer than strips 1 and 2.
+    // Strip 3 overlaps part of all three and must precede each of them.
+    strip(0, 1, 2);
+    strip(0, 1, 1);
+    strip(0, 1, 1);
+    strip(4, 0.5f, 0.5f);
+    std::vector<const Polygon*> order;
+    for (const auto& p : list) order.push_back(&p);
+    order_translucent_overlaps(f, order);
+    const std::vector<const Polygon*> expected{&list[3], &list[1], &list[2], &list[0]};
+    CHECK(order == expected);
+    order_translucent_overlaps(f, order);
+    CHECK(order == expected);
+}
+
+TEST_CASE("flat translucent sprites preserve ties and correct a late background layer") {
+    Frame f;
+    auto& list = f.lists[2];
+    for (unsigned i = 0; i < 96; ++i) {
+        Polygon p;
+        p.first = static_cast<u32>(f.vertices.size());
+        p.count = 4;
+        const float z = i < 48 ? 0.5f : 1.f;
+        f.vertices.push_back({0, 0, z});
+        f.vertices.push_back({8, 0, z});
+        f.vertices.push_back({0, 8, z});
+        f.vertices.push_back({8, 8, z});
+        list.push_back(p);
+    }
+    std::vector<const Polygon*> order;
+    for (const auto& p : list) order.push_back(&p);
+    const auto sorted = order;
+    order_translucent_overlaps(f, order);
+    CHECK(order == sorted);
+    order.erase(order.begin() + 47);
+    order.push_back(&list[47]);
+    order_translucent_overlaps(f, order);
+    CHECK(order == sorted);
 }

@@ -214,3 +214,132 @@ TEST_CASE("aica: comparing against an unrotated immediate sets the flags") {
     r.sys.sched.advance(8 * dream::aica::Aica::kSh4CyclesPerSample + 1);
     CHECK(r.aica.arm.reg(1) == 1u);
 }
+
+TEST_CASE("arm7: fused scans and delays agree with single-cycle slices") {
+    // Single-cycle slices cannot take any loop shortcut. Check the state
+    // before, on and after the back edge, including the last partial pass.
+    Rig fast, scalar;
+    const auto compare = [&](const std::vector<std::uint32_t>& program, unsigned count,
+                             unsigned mask, unsigned base, unsigned sp) {
+        for (Rig* rig : {&fast, &scalar}) {
+            rig->aica.arm.set_enabled(false);
+            rig->load(program);
+            rig->load({0x04030201u, 0x08ff0605u}, 0x400);
+            rig->load({0}, 0x7fc);
+            rig->release_arm();
+            auto& arm = rig->aica.arm;
+            arm.set_reg(0, count);
+            arm.set_reg(1, 1);
+            arm.set_reg(2, mask);
+            arm.set_reg(6, 9);
+            arm.set_reg(8, base);
+            arm.set_reg(13, sp);
+        }
+        for (int cycles : {1, 45, 47, 151, 512, 37, 300, 1, 18}) {
+            fast.aica.arm.run(cycles);
+            for (int i = 0; i < cycles; ++i) scalar.aica.arm.run(1);
+            CHECK(fast.aica.arm.instructions == scalar.aica.arm.instructions);
+            CHECK(fast.aica.arm.next_pc() == scalar.aica.arm.next_pc());
+            CHECK(fast.aica.arm.cpsr() == scalar.aica.arm.cpsr());
+            for (unsigned j = 0; j < 16; ++j)
+                CHECK(fast.aica.arm.reg(j) == scalar.aica.arm.reg(j));
+            CHECK(fast.aram32(0x7fc) == scalar.aram32(0x7fc));
+        }
+    };
+    // Count down in r6, spilling and restoring it via a mirrored stack.
+    compare({0xe1a00000, 0xe92d0040, 0xe8bd0040, 0xe1a00000, 0xe2566001,
+             0x5afffff9, kHalt}, 0, 0, 0, 0x200800);
+    // Scan to the sentinel, and also exercise the count limit.
+    for (unsigned end : {0xffu, 0x55u})
+        compare({0xe2800001, 0xe3500008, 0x0a000002, 0xe7d81000, 0xe3510000 | end,
+                 0x1afffff9, kHalt}, ~0u, 0, 0x400, 0x800);
+    // Rotate through an empty word, then a word with a set bit.
+    for (unsigned mask : {0u, 0x100000u})
+        compare({0xe2500001, 0x4a000002, 0xe1a010e1, 0xe0123001, 0x0afffffa, kHalt},
+                32, mask, 0, 0x800);
+}
+
+TEST_CASE("arm7: scan exits and final branch overshoot match the decoder at every boundary") {
+    Rig fast, scalar;
+    const auto compare = [&](const std::vector<std::uint32_t>& program, unsigned count,
+                             unsigned start, unsigned bits, unsigned base) {
+        for (int budget = 1; budget <= 150; ++budget) {
+            for (Rig* rig : {&fast, &scalar}) {
+                rig->aica.arm.set_enabled(false);
+                rig->load(program);
+                rig->load({0x04ff0201, 0xff070605}, 0x400);
+                rig->load({0xff000000}, 0x1ffffc);
+                rig->load({0}, 0x7fc);
+                rig->release_arm();
+                auto& arm = rig->aica.arm;
+                arm.set_reg(0, count);
+                arm.set_reg(1, start);
+                arm.set_reg(2, bits);
+                arm.set_reg(6, count);
+                arm.set_reg(8, base);
+                arm.set_reg(13, 0x800);
+            }
+            // Subsequent one-cycle calls make any excess branch cycles observable.
+            for (int slice : {budget, 1, 1, 1, 1, 1, 1, 1, 1, 1}) {
+                auto& a = fast.aica.arm;
+                auto& b = scalar.aica.arm;
+                a.run(slice);
+                for (int cycle = 0; cycle < slice; ++cycle) b.run(1);
+                REQUIRE(a.next_pc() == b.next_pc());
+                REQUIRE(a.cpsr() == b.cpsr());
+                REQUIRE(a.instructions == b.instructions);
+                for (unsigned i = 0; i < 16; ++i) REQUIRE(a.reg(i) == b.reg(i));
+                REQUIRE(fast.aram32(0x7fc) == scalar.aram32(0x7fc));
+            }
+        }
+    };
+    for (unsigned count : {0u, 1u, 2u})
+        compare({0xe1a00000, 0xe92d0040, 0xe8bd0040, 0xe1a00000, 0xe2566001,
+                 0x5afffff9, kHalt}, count, 0, 0, 0);
+    for (unsigned start : {1u, 0x80u, 0xc0000001u, 0u})
+        for (unsigned bits : {0u, 0x80000001u, 0x40000020u})
+            compare({0xe2500001, 0x4a000002, 0xe1a010e1, 0xe0129001, 0x0afffffa,
+                     kHalt}, 3, start, bits, 0);
+    for (unsigned base : {0x400u, 0x1fffffu, 0x1ffffeu})
+        for (unsigned end : {0xffu, 0x55u})
+            compare({0xe2800001, 0xe3500003, 0x0a000002, 0xe7d81000, 0xe3510000 | end,
+                     0x1afffff9, kHalt}, ~0u, 0, 0, base);
+}
+
+TEST_CASE("arm7: short driver sequences match instruction stepping across sample boundaries") {
+    Rig fast, scalar;
+    const auto compare = [&](const std::vector<std::uint32_t>& program, std::uint32_t value) {
+        for (int budget = 2; budget <= 55; ++budget) {
+            for (Rig* rig : {&fast, &scalar}) {
+                rig->aica.arm.set_enabled(false);
+                rig->load(program);
+                rig->load({0x12345678}, 0x400);
+                rig->release_arm();
+                rig->aica.arm.set_reg(0, value);
+                rig->aica.arm.set_reg(8, 0x200400);
+            }
+            auto& a = fast.aica.arm;
+            auto& b = scalar.aica.arm;
+            for (int slice : {budget, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 512}) {
+                a.run(slice);
+                for (int i = 0; i < slice; ++i) b.run(1);
+                REQUIRE(a.next_pc() == b.next_pc());
+                REQUIRE(a.instructions == b.instructions);
+                REQUIRE(a.cpsr() == b.cpsr());
+                for (unsigned i = 0; i < 16; ++i) REQUIRE(a.reg(i) == b.reg(i));
+            }
+        }
+    };
+    for (auto value : {0u, 1u, 0x80000000u, 0xffffffffu}) {
+        for (auto cond : {0u, 1u, 4u, 5u, 6u}) {
+            const auto branch = (cond << 28) | 0x0a000000u;
+            // SUBS into a different register, or CMP with no writeback.
+            for (auto op : {0xe2503001u, 0xe3500001u})
+                compare({op, branch, 0xe3a040ad, kHalt}, value);
+        }
+    }
+    // BL, unaligned load from a RAM mirror, return to the literal load,
+    // then branch over the subroutine. LR and the pipeline PC must agree.
+    compare({0xeb000001, 0xe59f100c, 0xea000003, 0xe5982001, 0xe3a030ff,
+             0xe1a0f00e, 0x04030201, kHalt}, 0);
+}
