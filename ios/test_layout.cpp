@@ -40,8 +40,14 @@ int main() {
     }
     pad.send();
     auto s = touch.poll();
-    assert(s.active && s.ry == -1 && s.pad.right_bumper);
+    assert(s.active && s.ry == -1 && !s.pad.right_bumper);
     for (C c : {C::Up, C::StickRight, C::RightTrigger}) assert(s.pad.controls[(unsigned)c] == 1);
+    for (auto& z : pad.zones) if (z.id == 11) z.owner = 2;
+    pad.send();
+    assert(touch.poll().pad.right_bumper);
+    for (auto& z : pad.zones) if (z.id == 11) z.owner = 0;
+    pad.send();
+    assert(!touch.poll().pad.right_bumper);
     pad.clear();
     assert(!touch.poll().active);
     std::puts("iOS touch layout, editing and simultaneous inputs passed");

@@ -15,8 +15,9 @@ game's own pause menu. The separate settings panel pauses the game.
 - Controls offers Classic or Modern, rumble, touch size and opacity. Auto
   hides the touch pad while a controller is connected. Tap once to reveal
   the gear when it fades. On supports touch and a controller together.
-  In Modern, moving sideways on the touch stick strafes. LT aims, RT fires,
-  RB quick zooms while aiming, and D-pad up/down adjusts scoped zoom.
+  In Modern, push the left stick up or down to walk. Hold RB and move
+  the stick sideways to strafe. LT aims and RT fires. While aiming, RB
+  switches to quick zoom and D-pad up/down adjusts scoped zoom.
 - Edit touch layout lets you drag the sticks, buttons, D-pad and gear.
   Move toolbar changes its position. Reset affects just the current layout.
   Classic and Modern each have a separate compact and wide layout. Tap
