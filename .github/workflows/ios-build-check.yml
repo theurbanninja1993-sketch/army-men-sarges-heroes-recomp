@@ -7,15 +7,15 @@ on:
       macos:
         description: Hosted Mac image
         type: choice
-        default: macos-15
-        options: [macos-15, macos-26]
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15, macos-26]
 
 permissions:
   contents: read
 
 jobs:
   ios:
-    runs-on: ${{ inputs.macos == 'macos-26' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ inputs.macos || 'macos-15-intel' }}
     timeout-minutes: 25
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -29,7 +29,14 @@ jobs:
       - name: Prepare host tools
         run: |
           command -v ninja || brew install ninja
-          command -v glslc || brew install shaderc
+          # The Intel image ships glslc in the NDK. Only this host tool is
+          # used for standalone SPIR-V generation. Xcode builds all iOS code.
+          shaders="${ANDROID_NDK_HOME:-}/shader-tools/darwin-x86_64"
+          if [[ "$(uname -m)" == x86_64 && -x "$shaders/glslc" ]]; then
+            echo "$shaders" >> "$GITHUB_PATH"
+          else
+            command -v glslc || brew install shaderc
+          fi
       - name: Compile and link for physical iOS devices
         shell: bash
         run: |
