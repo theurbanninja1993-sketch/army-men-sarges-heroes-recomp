@@ -20,7 +20,7 @@ static NSString *readValue(NSString *key, NSString *fallback) {
 }
 static Prefs *preferences() {
     Prefs *values = [@{@"touch_controls":@"auto", @"touch_mode":@"classic", @"controller_mode":@"modern",
-        @"modern_facing":@"fire_view", @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
+        @"modern_facing":@"aim_view", @"touch_opacity":@"65", @"touch_size":@"100", @"rumble":@"100", @"scale":@"1",
         @"aspect":@"expanded", @"hud_layout":@"edges", @"sharp_2d":@"true",
         @"volume":@"100", @"clip":@"hard", @"fps":@"60", @"frame_timing":@"display",
         @"touch_layout_modern_compact":@"default", @"touch_layout_modern_wide":@"default",

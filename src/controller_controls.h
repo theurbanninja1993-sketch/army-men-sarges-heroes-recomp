@@ -11,7 +11,7 @@ enum class ArmyFacing { AimToView, FireToView, AimToSarge };
 struct ArmyMove {
     float right = 0, forward = 0;
     bool firing = false, aiming = false;
-    ArmyFacing facing = ArmyFacing::FireToView;
+    ArmyFacing facing = ArmyFacing::AimToView;
     bool moving() const { return right != 0 || forward != 0; }
     bool aligned() const { return aiming || (firing && facing == ArmyFacing::FireToView); }
     float offset() const {
@@ -20,7 +20,7 @@ struct ArmyMove {
 };
 
 inline ArmyMove army_free_move(dream::render::GamepadSample& pad,
-                               ArmyFacing facing = ArmyFacing::FireToView) {
+                               ArmyFacing facing = ArmyFacing::AimToView) {
     using C = dream::render::PadControl;
     auto key = [&](C k) -> float& { return pad.controls[static_cast<unsigned>(k)]; };
     ArmyMove move{key(C::StickRight)-key(C::StickLeft), key(C::StickUp)-key(C::StickDown),
@@ -50,7 +50,7 @@ inline ArmyMove army_free_move(dream::render::GamepadSample& pad,
 // Keyboard/mouse input is merged separately by the host.
 inline dream::render::GamepadSample army_modern_controls(
     const dream::render::GamepadSample& physical, ArmyMove* motion = nullptr,
-    ArmyFacing facing = ArmyFacing::FireToView) {
+    ArmyFacing facing = ArmyFacing::AimToView) {
     using dream::render::PadControl;
     auto result = physical;
     const auto input = [&](PadControl c) { return physical.controls[static_cast<unsigned>(c)]; };

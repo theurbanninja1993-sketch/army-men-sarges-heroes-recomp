@@ -41,7 +41,9 @@ int main() {
         assert(value(raw, direction) == 1 && !raw.right_bumper); // Classic turn
         assert(value(army_modern_controls(raw), direction) == 0);
         pad.update(rt, sign, 0, 0, 0);
-        auto strafe = army_modern_controls(pad.poll().pad);
+        auto fire = army_modern_controls(pad.poll().pad);
+        assert(value(fire, C::X) == 1 && value(fire, C::StickUp) == 1 && value(fire, C::RightTrigger) == 0);
+        auto strafe = army_modern_controls(pad.poll().pad, nullptr, ArmyFacing::FireToView);
         assert(value(strafe, direction) == 1 && value(strafe, C::RightTrigger) == 1);
         pad.update(0, sign, 0, 0, 0);
         auto released = army_modern_controls(pad.poll().pad);
@@ -52,11 +54,11 @@ int main() {
     assert(sample.rx == .375f && sample.ry == -.125f);
     assert(value(sample.pad, C::RightTrigger) == 1);
     assert(value(sample.pad, C::StickLeft) == .65f && value(sample.pad, C::StickDown) == .25f);
-    auto modern = army_modern_controls(pad.poll().pad);
+    auto modern = army_modern_controls(pad.poll().pad, nullptr, ArmyFacing::FireToView);
     assert(value(modern, C::X) == 1 && value(modern, C::StickLeft) == .65f);
     assert(value(modern, C::StickDown) == .25f && value(modern, C::RightTrigger) == 1);
     pad.update(rt | rb, -.65f, .25f, .375f, -.125f);
-    modern = army_modern_controls(pad.poll().pad);
+    modern = army_modern_controls(pad.poll().pad, nullptr, ArmyFacing::FireToView);
     assert(value(modern, C::X) == 1 && value(modern, C::StickLeft) == .65f);
     assert(value(modern, C::RightTrigger) == 1);
     pad.update(lt | up, .75f, 0, .1f, .2f);

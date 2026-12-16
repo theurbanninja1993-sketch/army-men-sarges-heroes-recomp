@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
         dream::gen::dream_hook_entry_camera_update(sys.ctx,m);
         settings.set("modern_facing",style);
         army_mouse_settings_changed(settings);
-        const bool hip_aligned=style=="fire_view" || style=="unknown";
+        const bool hip_aligned=style=="fire_view";
         auto heading=[&] { return dreamcomp::read_f32(m,angles(0)+4); };
         auto view=[&] { return dreamcomp::read_f32(m,camera(0)+0x10); };
         for (bool moving : {false,true}) {

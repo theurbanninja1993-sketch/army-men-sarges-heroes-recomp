@@ -23,7 +23,7 @@
 namespace {
 float pending_x = 0, pending_y = 0;
 float sensitivity = 0.12f, aim_sensitivity = 0.12f;
-ArmyFacing modern_facing = ArmyFacing::FireToView;
+ArmyFacing modern_facing = ArmyFacing::AimToView;
 struct ControllerInput {
     bool modern = false;
     bool free_view = false;
@@ -142,9 +142,9 @@ void record_move(unsigned player, ArmyMove move) {
 }
 
 void refresh_settings(dreamcomp::Settings& settings) {
-    const auto facing = settings.get("modern_facing", "fire_view");
-    modern_facing = facing == "aim_view" ? ArmyFacing::AimToView :
-                    facing == "aim_sarge" ? ArmyFacing::AimToSarge : ArmyFacing::FireToView;
+    const auto facing = settings.get("modern_facing", "aim_view");
+    modern_facing = facing == "fire_view" ? ArmyFacing::FireToView :
+                    facing == "aim_sarge" ? ArmyFacing::AimToSarge : ArmyFacing::AimToView;
 #if defined(DREAM_IOS_PANEL) || defined(DREAM_ANDROID_PANEL)
     const bool touch_mode = settings.get("touch_mode", "classic") == "modern";
     if (modern_touch != touch_mode) clear_stick(controllers[0]);

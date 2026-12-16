@@ -33,6 +33,9 @@ int main(int argc, char** argv) {
     p.controls[index(PadControl::StickDown)]=0;
     p.controls[index(PadControl::RightTrigger)]=1;
     result=army_modern_controls(p,&movement);
+    check(std::abs(movement.offset()+90.f)<.001f && value(result,PadControl::StickUp)==1 &&
+          value(result,PadControl::RightTrigger)==0,"default hip fire follows Sarge");
+    result=army_modern_controls(p,&movement,ArmyFacing::FireToView);
     check(movement.offset()==0 && value(result,PadControl::StickLeft)==1 && value(result,PadControl::RightTrigger)==1,"hip fire aligns and strafes");
     p.controls[index(PadControl::RightTrigger)]=0;
     p.right_bumper=true;
