@@ -21,10 +21,19 @@
 namespace dream::sh4 {
 namespace {
 
+#ifdef DREAM_IOS_REGIONS
+// Both images share guest addresses. Only swap the active table between boots.
+bool pal_table = false;
+std::vector<FunctionEntry>& table(bool pal = pal_table) {
+    static std::vector<FunctionEntry> tables[2];
+    return tables[pal];
+}
+#else
 std::vector<FunctionEntry>& table() {
     static std::vector<FunctionEntry> t;
     return t;
 }
+#endif
 
 std::string hex(std::uint32_t v) {
     char buf[16];
@@ -68,10 +77,9 @@ void flush_fn_cache() noexcept {
 
 }  // namespace
 
-void register_functions(const FunctionEntry* entries, std::size_t count) noexcept {
+static void append_entries(std::vector<FunctionEntry>& t, const FunctionEntry* entries, std::size_t count) noexcept {
     flush_fn_cache();
     // Keyed by physical address so every RAM alias (P0/P1/P2/P3) of an entry resolves in O(log n).
-    auto& t = table();
     for (std::size_t i = 0; i < count; ++i)
         t.push_back(FunctionEntry{entries[i].address & 0x1FFFFFFFu, entries[i].fn,
                                   entries[i].signature, entries[i].signature_words,
@@ -83,6 +91,24 @@ void register_functions(const FunctionEntry* entries, std::size_t count) noexcep
             return a.address < b.address;
         return (a.signature != nullptr) > (b.signature != nullptr);
     });
+}
+
+#ifdef DREAM_IOS_REGIONS
+void select_pal_table(bool pal) noexcept {
+    flush_fn_cache();
+    pal_table = pal;
+}
+void register_pal_functions(const FunctionEntry* entries, std::size_t count) noexcept {
+    append_entries(table(true), entries, count);
+}
+#endif
+
+void register_functions(const FunctionEntry* entries, std::size_t count) noexcept {
+#ifdef DREAM_IOS_REGIONS
+    append_entries(table(false), entries, count);
+#else
+    append_entries(table(), entries, count);
+#endif
 }
 
 namespace {
@@ -408,6 +434,9 @@ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
     // Routine overlay tail jumps need not unwind every caller.
     // Each indirect call has a runner at its own depth. True non-local returns still
     // throw through this scope to run_guest; never catch them at a guest call boundary.
+#ifdef DREAM_IOS_REGIONS
+    const bool local_tails = pal_table;
+#else
     static const bool local_tails = [] {
         const char* e = std::getenv("DREAM_LOCAL_TAILS");
 #ifdef _WIN32
@@ -420,6 +449,7 @@ void call_indirect(Ctx& c, ::dream::Memory& m, std::uint32_t target) {
         if (enabled) std::printf("dispatch: local tail runners enabled\n");
         return enabled;
     }();
+#endif
     // Interrupt delivery owns an extra host frame and its RTE bookkeeping.
     // Preserve its original unwind path while evaluating ordinary-call tails.
     if (!local_tails || (g_hooks && g_hooks->in_exception_frame())) {

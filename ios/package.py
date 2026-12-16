@@ -18,7 +18,7 @@ def plist(folder, name, framework=False):
                   CFBundleIdentifier=IDENTIFIER + (".engine" if framework else ""),
                   CFBundleName=name, CFBundleInfoDictionaryVersion="6.0",
                   CFBundlePackageType="FMWK" if framework else "APPL",
-                  CFBundleShortVersionString=VERSION, CFBundleVersion="2",
+                  CFBundleShortVersionString=VERSION, CFBundleVersion="3",
                   CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="16.0",
                   UIDeviceFamily=[1, 2], DTPlatformName="iphoneos")
     if not framework:
@@ -40,9 +40,15 @@ def package(runtime, guest, output):
                              "dreamcomp", "game", "src", "ios/app", "ios/CMakeLists.txt",
                              "ios/check.sh"], cwd=ROOT)):
         raise ValueError("Use the iOS runtime from the same Git revision")
-    objs = sorted(guest.glob('part_*.o')) + [guest / 'registry.o'] + sorted(guest.glob('armymensh_reloc_*.o'))
-    if len(objs) < 9 or len(list(guest.glob('armymensh_reloc_*.o'))) != 7:
-        raise ValueError("Incomplete USA translation")
+    objs = []
+    for name, count in [('armymensh', 7), ('armymensh_pal_probe', 4), ('armymensh_pal_en60', 2)]:
+        folder = guest / 'objects' / name
+        parts = sorted(folder.glob('part_*.o'))
+        reloc = sorted(folder.glob(name + '_reloc_*.o'))
+        if not parts or len(reloc) != count or not (folder / 'registry.o').is_file():
+            raise ValueError("Incomplete translation for " + name)
+        objs.extend([*parts, folder / 'registry.o', *reloc])
+    objs.append(guest / 'objects' / 'armymensh_pal_xfer' / 'armymensh_pal_xfer.o')
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp)
         app = stage / 'Payload' / 'ArmyMen.app'
@@ -76,7 +82,7 @@ int main(int argc, char **argv) { return army_ios_run(argc, argv); }
                         '-pie', '-fixup_chains', '-rpath', '@executable_path/Frameworks',
                         '-no_adhoc_codesign', '-o', binary, launcher, *objs, engine, system], check=True)
         binary.chmod(0o755)
-        for f in ['armymensh.toml', 'hud_overrides.ini']:
+        for f in ['armymensh.toml', 'hud_overrides.ini', 'armymensh_pal_probe.toml', 'hud_overrides_pal_en60.ini']:
             shutil.copyfile(ROOT / 'game' / f, app / f)
         notices = app / "Notices"
         notices.mkdir()

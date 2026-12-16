@@ -10,6 +10,11 @@ xcrun --sdk iphoneos --show-sdk-version
 glslc --version
 xcrun --sdk macosx clang++ -std=c++20 "$here/test_display.cpp" -o test-display
 ./test-display
+for test in mobile_input layout; do
+  xcrun --sdk macosx clang++ -std=c++20 -I "$here/../dreamcomp/engine/render/include" \
+    "$here/test_$test.cpp" -o "test-$test"
+  "./test-$test"
+done
 
 fetch() {
   curl -fLsS --retry 3 "$1" -o "$2"
@@ -59,10 +64,11 @@ xcrun nm -gU "$engine" > engine.exports
 grep -E ' T _army_ios_run$' engine.exports
 grep -E ' T _vkGetInstanceProcAddr$' engine.exports
 grep -F '__ZN5dream3sh418register_functions' engine.exports
+grep -F 'register_pal_functions' engine.exports
 # The handwritten DREAMCOMP_HOOK macros live in dream::gen too. Permit
-# only those six public hooks and reject every other generated symbol.
+# only those seven public hooks and reject every other generated symbol.
 grep '__ZN5dream3gen' engine.exports > engine.hooks
-test "$(wc -l < engine.hooks)" -eq 6
+test "$(wc -l < engine.hooks)" -eq 7
 if grep -Ev '__ZN5dream3gen[0-9]+dream_hook_(entry|exit)_[a-z_]+ERNS_3sh43CtxERNS_6MemoryE$' engine.hooks; then
   echo 'Unexpected translated unit in the generic runtime' >&2
   exit 1

@@ -3,7 +3,7 @@
 set_target_properties(dream_runtime PROPERTIES CXX_VISIBILITY_PRESET default)
 set(boot "${DREAM_ROOT}/runtime/boot/boot_main.cpp")
 set_source_files_properties("${boot}" PROPERTIES COMPILE_DEFINITIONS main=army_boot_main)
-add_library(ArmyEngine SHARED Launcher.mm "${boot}"
+add_library(ArmyEngine SHARED Launcher.mm Mobile.mm TouchView.mm ../../src/pal_boot.cpp "${boot}"
   ../../src/armymensh.cpp ../../src/mouse_camera.cpp ../../src/widescreen.cpp
   ../../src/snow_intro_audio.cpp ../../src/startup_logos.cpp)
 set_target_properties(ArmyEngine PROPERTIES
@@ -11,7 +11,9 @@ set_target_properties(ArmyEngine PROPERTIES
   BUILD_WITH_INSTALL_NAME_DIR TRUE INSTALL_NAME_DIR "@rpath/ArmyEngine.framework"
   OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
 target_compile_features(ArmyEngine PRIVATE cxx_std_20)
-target_compile_definitions(ArmyEngine PRIVATE DREAM_WITH_RENDERER DREAM_WITH_AUDIO
+target_compile_definitions(dream_runtime PUBLIC DREAM_IOS_REGIONS)
+target_include_directories(ArmyEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+target_compile_definitions(ArmyEngine PRIVATE DREAM_IOS_PANEL DREAM_IOS_REGIONS DREAM_WITH_RENDERER DREAM_WITH_AUDIO
   DREAMCOMP_PORT_ID="armymensh")
 target_compile_options(ArmyEngine PRIVATE -ffp-contract=off -frounding-math
   "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")

@@ -8,7 +8,7 @@ DC_HOOK_ENTRY(logo_status) {
     // Only the status poll inside this executable profile's movie loop. Other decoder
     // callers and movies retain their native behavior.
     if ((c.pr & 0x1fffffffu) != army::layout::logo_status_caller) return false;
-    constexpr std::uint32_t movie = army::layout::movie_state;
+    const std::uint32_t movie = army::layout::movie_state;
     const auto id = m.read32(movie + 56);
     const auto filename = m.read32(movie + 12);
     if (!((id == 1 && filename == army::layout::midway_filename) ||

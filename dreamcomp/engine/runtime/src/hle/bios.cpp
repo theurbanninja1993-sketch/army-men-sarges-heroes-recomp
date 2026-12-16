@@ -103,6 +103,9 @@ void Bios::install() {
     static bool registered = false;
     if (!registered) {
         sh4::register_functions(kHooks, sizeof kHooks / sizeof kHooks[0]);
+#ifdef DREAM_IOS_REGIONS
+        sh4::register_pal_functions(kHooks, sizeof kHooks / sizeof kHooks[0]);
+#endif
         registered = true;
     }
     if (std::memcmp(sys_.memory.flash() + 0x1A005, "Dreamcast  ", 11) != 0)

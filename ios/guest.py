@@ -1,4 +1,4 @@
-"""Build the USA translation locally with Clang, without distributing an Apple SDK."""
+"""Build the USA and English 60 Hz PAL translations locally with Clang, without distributing an Apple SDK."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -79,17 +79,30 @@ def compile_guest(source, output):
     text = (source / 'armymensh.cpp').read_bytes()
     for address in (b'0x0c0f2dd0u', b'0x0c0f319cu'):
         if b'm.read32(' + address + b')' not in text:
-            raise ValueError('Rebuild the USA translation with current runtime literals')
+            raise ValueError('Rebuild the USA and English 60 Hz PAL translations with current runtime literals')
     headers(output / 'include')
-    units = split(source / 'armymensh.cpp', output)
-    units += sorted(source.glob('armymensh_reloc_*.cpp'))
+    units = []
+    for name in ('armymensh', 'armymensh_pal_probe', 'armymensh_pal_en60', 'armymensh_pal_xfer'):
+        primary = source / (name + '.cpp')
+        pal = name != 'armymensh'
+        text = primary.read_bytes()
+        if pal and b'kSig_fn_' not in text:
+            raise ValueError('PAL needs full overlay signatures')
+        parts = split(primary, output) if name != 'armymensh_pal_xfer' else [primary]
+        parts += sorted(source.glob(name + '_reloc_*.cpp'))
+        dest = output / 'objects' / name
+        dest.mkdir(parents=True)
+        for part in parts:
+            units.append((part, dest / (part.stem + '.o'), pal))
 
-    def compile_one(unit):
+    def compile_one(job):
+        unit, obj, pal = job
+        flags = ['-Dregister_functions=register_pal_functions'] if pal else []
         subprocess.run(['clang++', '-target', 'arm64-apple-ios16.0', '-ffreestanding',
                         '-nostdinc++', '-std=c++20', '-O1', '-ffp-contract=off',
                         '-frounding-math', '-fvisibility=hidden', '-fno-math-errno',
-                        '-I', output / 'include', '-include', 'cstdint', '-c', unit,
-                        '-o', output / (unit.stem + '.o')], check=True)
+                        '-I', output / 'include', '-include', 'cstdint', *flags,
+                        '-c', unit, '-o', obj], check=True)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(pool.map(compile_one, units))

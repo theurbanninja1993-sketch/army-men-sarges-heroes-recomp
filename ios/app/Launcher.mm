@@ -5,16 +5,16 @@
 #include "Display.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include "dream/runtime/gdrom/disc.h"
-#include "dream/runtime/sha1.h"
-#include "dream/translator/config/game_config.h"
+#include "Regions.h"
+#include "dream/runtime/host_ext.h"
+#include "dreamcomp/settings.h"
 #include <cstdio>
 #include <string>
 #include <vector>
 #include <unistd.h>
 
 int army_boot_main(int, char**);
-// The iOS target accepts only USA images, verified before import and again by boot.
+// Region selection happens in the same process before the engine starts.
 void army_prepare_variant(std::vector<std::string>&) {}
 
 static NSString *support() {
@@ -24,27 +24,17 @@ static NSString *support() {
 static NSString *documents() {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
 }
-static NSString *config() {
-    return [NSBundle.mainBundle pathForResource:@"armymensh" ofType:@"toml"];
+static NSString *config(BOOL pal) {
+    return [NSBundle.mainBundle pathForResource:pal ? @"armymensh_pal_probe" : @"armymensh" ofType:@"toml"];
 }
-static NSString *imagePath() { return [support() stringByAppendingPathComponent:@"game.chd"]; }
-
-static NSString *checkDisc(NSString *path) {
-    try {
-        std::string error;
-        dream::translator::GameConfig cfg;
-        if (!config() || !dream::translator::load_game_config(config().fileSystemRepresentation, cfg, error))
-            return @"Missing or invalid game configuration.";
-        auto disc = dream::gdrom::open_disc(path.fileSystemRepresentation, error);
-        std::vector<std::uint8_t> bytes;
-        if (!disc || !dream::gdrom::read_root_file(*disc, "", bytes) || bytes.empty())
-            return @"Could not read the boot file. Choose a Dreamcast CHD.";
-        if (!cfg.accepts_boot_sha1(dream::sha1_hex(bytes.data(), bytes.size())))
-            return @"Unsupported disc. This prototype requires the USA version.";
-        return nil;
-    } catch (...) {
-        return @"Could not verify the CHD. Check the file and try again.";
-    }
+static NSString *imagePath(BOOL pal) {
+    return [support() stringByAppendingPathComponent:pal ? @"game-pal.chd" : @"game.chd"];
+}
+static BOOL installed(BOOL pal) {
+    return [NSFileManager.defaultManager fileExistsAtPath:imagePath(pal)];
+}
+static NSString *logPath() {
+    return [documents() stringByAppendingPathComponent:@"last-run.txt"];
 }
 
 @interface ArmyPicker : NSObject <UIDocumentPickerDelegate>
@@ -54,6 +44,8 @@ static NSString *checkDisc(NSString *path) {
 @property(nonatomic, strong) UILabel *controller;
 @property(nonatomic, strong) UIButton *play;
 @property(nonatomic, strong) UIButton *choose;
+@property(nonatomic, strong) UISegmentedControl *region;
+@property(nonatomic, strong) UIButton *share;
 @property(nonatomic) BOOL startGame;
 @property(nonatomic) BOOL busy;
 @end
@@ -85,18 +77,30 @@ static NSString *checkDisc(NSString *path) {
     UIView *view = host.view;
     view.backgroundColor = [UIColor colorWithRed:0.055 green:0.095 blue:0.075 alpha:1];
     self.play = [self button:@"Play" action:@selector(launch) primary:YES];
-    self.choose = [self button:@"Import USA CHD" action:@selector(pick) primary:NO];
-    BOOL ready = [NSFileManager.defaultManager fileExistsAtPath:imagePath()];
-    self.play.enabled = ready;
-    self.message = [self label:error ?: (ready ? @"USA disc ready" : @"Choose your USA Dreamcast disc to begin.") size:16];
+    self.choose = [self button:@"Import CHD" action:@selector(pick) primary:NO];
+    self.share = [self button:@"Share log" action:@selector(shareLog) primary:NO];
+    self.share.enabled = [NSFileManager.defaultManager fileExistsAtPath:logPath()];
+    self.region = [[UISegmentedControl alloc] initWithItems:@[@"USA", @"Europe"]];
+    self.region.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.region.selectedSegmentTintColor = [UIColor colorWithRed:0.22 green:0.36 blue:0.20 alpha:1];
+    [self.region addTarget:self action:@selector(regionChanged) forControlEvents:UIControlEventValueChanged];
+    BOOL pal = [NSUserDefaults.standardUserDefaults boolForKey:@"europe"];
+    self.region.selectedSegmentIndex = installed(pal) ? pal : installed(YES);
+    self.message = [self label:@"" size:15];
+    [self regionChanged];
+    if (error) self.message.text = error;
     self.controller = [self label:@"" size:14];
     UILabel *title = [self label:@"Sarge’s Heroes" size:38];
     title.font = [UIFont systemFontOfSize:38 weight:UIFontWeightBlack];
-    UILabel *tag = [self label:@"ARMY MEN    /    USA     •     iOS PROTOTYPE" size:12];
+    UILabel *tag = [self label:@"ARMY MEN    /    DREAMCAST" size:12];
     tag.textColor = [UIColor colorWithRed:0.77 green:0.92 blue:0.42 alpha:1];
-    self.panel = [[UIStackView alloc] initWithArrangedSubviews:@[tag, title, self.message, self.play, self.choose, self.controller]];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.choose, self.share]];
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.spacing = 10;
+    self.panel = [[UIStackView alloc] initWithArrangedSubviews:@[tag, title, self.region, self.message, self.play, buttons, self.controller]];
+    if (view.bounds.size.height < 390) tag.hidden = YES;
     self.panel.axis = UILayoutConstraintAxisVertical;
-    self.panel.spacing = 12;
+    self.panel.spacing = view.bounds.size.height < 390 ? 5 : 12;
     self.panel.translatesAutoresizingMaskIntoConstraints = NO;
     [view addSubview:self.panel];
     UILayoutGuide *safe = view.safeAreaLayoutGuide;
@@ -107,11 +111,26 @@ static NSString *checkDisc(NSString *path) {
         [self.panel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [self.panel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor]]];
     [self updatePad];
+
 }
 - (void)updatePad {
     GCController *pad = GCController.controllers.firstObject;
     self.controller.text = pad ? [NSString stringWithFormat:@"Connected  •  %@", pad.vendorName ?: @"Controller"]
-                               : @"Pair a controller in Bluetooth settings to play.";
+                               : @"Touch controls available  •  Pair a controller anytime";
+}
+- (void)regionChanged {
+    BOOL pal = self.region.selectedSegmentIndex == 1;
+    self.play.enabled = installed(pal);
+    if (self.play.enabled) [NSUserDefaults.standardUserDefaults setBool:pal forKey:@"europe"];
+    self.message.text = !self.play.enabled ? @"Import a USA or European CHD to begin."
+        : pal ? @"English • 60 Hz preview   /   Press A at the language screen" : @"USA disc ready";
+}
+- (void)shareLog {
+    NSURL *url = [NSURL fileURLWithPath:logPath()];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.share;
+    vc.popoverPresentationController.sourceRect = self.share.bounds;
+    [self.host presentViewController:vc animated:YES completion:nil];
 }
 - (void)launch {
     if (!self.busy && self.play.enabled) self.startGame = YES;
@@ -131,63 +150,78 @@ static NSString *checkDisc(NSString *path) {
         return;
     }
     self.busy = YES;
-    self.play.enabled = self.choose.enabled = NO;
+    self.play.enabled = self.region.enabled = self.choose.enabled = NO;
     self.message.text = @"Checking the disc…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            NSString *problem = checkDisc(url.path);
-            // The picker gives us an app-owned copy. Rename it atomically, so a
-            // bad image or failed import cannot overwrite the existing disc.
-            if (!problem && rename(url.fileSystemRepresentation, imagePath().fileSystemRepresentation) != 0)
+            NSString *problem = nil;
+            BOOL pal = NO;
+            try {
+                std::string result = army::ios::checkDisc(url.fileSystemRepresentation);
+                pal = result == "Europe";
+                if (!pal && result != "USA") problem = [NSString stringWithUTF8String:result.c_str()];
+            } catch (...) { problem = @"Unable to verify the disc."; }
+            if (!problem && rename(url.fileSystemRepresentation, imagePath(pal).fileSystemRepresentation) != 0)
                 problem = @"Import failed. Check storage and try again.";
             if (!problem) {
-                NSURL *installed = [NSURL fileURLWithPath:imagePath()];
-                [installed setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+                NSURL *installedURL = [NSURL fileURLWithPath:imagePath(pal)];
+                [installedURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.busy = NO;
-                self.choose.enabled = YES;
-                self.play.enabled = [NSFileManager.defaultManager fileExistsAtPath:imagePath()];
-                self.message.text = problem ?: @"USA disc ready";
+                self.choose.enabled = self.region.enabled = YES;
+                if (!problem) self.region.selectedSegmentIndex = pal;
+                [self regionChanged];
+                if (problem) self.message.text = problem;
             });
         }
     });
 }
 @end
 
-static int runGame(int width, int height) {
-    const std::string aspect = army::ios::launchAspect(width, height);
-    fprintf(stderr, "iOS: launcher surface %dx%d, requested aspect %s\n",
-            width, height, aspect.c_str());
+static int runGame(BOOL pal, int width, int height) {
+    if (!config(pal)) return 2;
+    if (FILE *fp = fopen(logPath().fileSystemRepresentation, "w")) {
+        dup2(fileno(fp), STDERR_FILENO);
+        dup2(fileno(fp), STDOUT_FILENO);
+        fclose(fp);
+    }
+    army::ios::selectRegion(pal);
+    auto& controls = dream::host::host_controls();
+    controls = {};
+    const float aspect = army::ios::displayAspect(width, height);
+    controls.window_aspect = [aspect] { return aspect; };
+    fprintf(stderr, "iOS: %s surface %dx%d, display aspect %.4f\n",
+            pal ? "Europe" : "USA", width, height, aspect);
     std::string docs = documents().fileSystemRepresentation;
     std::string data = support().fileSystemRepresentation;
+    dreamcomp::Settings saved;
+    saved.load(data + "/settings.ini");
     std::vector<std::string> args = {NSBundle.mainBundle.executablePath.fileSystemRepresentation,
-        "--no-launcher", "--window", "--fullscreen", "--aspect", aspect,
-        "--config", config().fileSystemRepresentation,
-        "--disc", imagePath().fileSystemRepresentation, "--vmu", docs + "/vmu_a1.bin",
-        "--settings", data + "/settings.ini"};
-    if (![[NSFileManager defaultManager] fileExistsAtPath:[support() stringByAppendingPathComponent:@"settings.ini"]])
-        args.insert(args.end(), {"--set", "scale=1", "--set", "fps=60", "--set", "controller_mode=modern"});
+        "--no-launcher", "--window", "--fullscreen", "--config", config(pal).fileSystemRepresentation,
+        "--disc", imagePath(pal).fileSystemRepresentation, "--vmu", docs + (pal ? "/vmu_pal_a1.bin" : "/vmu_a1.bin"),
+        "--settings", data + "/settings.ini", "--set", "fullscreen=true",
+        "--set", "scale=" + saved.get("scale", "1"), "--set", "fps=" + saved.get("fps", "60"),
+        "--set", "controller_mode=" + saved.get("controller_mode", "modern")};
     std::vector<char*> argv;
     for (auto &arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
-    return army_boot_main(static_cast<int>(args.size()), argv.data());
+    const int status = army_boot_main(static_cast<int>(args.size()), argv.data());
+    controls = {};
+    fflush(nullptr);
+    return status;
 }
 
 static int SDLCALL launch(int, char **) {
     @autoreleasepool {
         [NSFileManager.defaultManager createDirectoryAtPath:support() withIntermediateDirectories:YES
                                                attributes:nil error:nil];
-        NSString *log = [documents() stringByAppendingPathComponent:@"last-run.txt"];
-        if (FILE *fp = fopen(log.fileSystemRepresentation, "w")) {
-            dup2(fileno(fp), STDERR_FILENO);
-            dup2(fileno(fp), STDOUT_FILENO);
-            fclose(fp);
-            setvbuf(stdout, nullptr, _IONBF, 0);
-        }
+        setvbuf(stdout, nullptr, _IONBF, 0);
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return 1;
         NSString *error = nil;
-        for (;;) {
+        for (;;) @autoreleasepool {
             SDL_Window *window = SDL_CreateWindow("Sarge's Heroes", 960, 720, SDL_WINDOW_FULLSCREEN);
             if (!window) { fprintf(stderr, "Launcher: %s\n", SDL_GetError()); return 1; }
             UIWindow *native = (__bridge UIWindow *)SDL_GetPointerProperty(
@@ -195,15 +229,30 @@ static int SDLCALL launch(int, char **) {
             if (!native.rootViewController) return 1;
             ArmyPicker *menu = [ArmyPicker new];
             [menu show:native.rootViewController error:error];
+            SDL_Gamepad *pad = nullptr;
             Uint64 next = 0;
             while (!menu.startGame) {
                 @autoreleasepool {
+                    if (!pad && SDL_HasGamepad()) {
+                        SDL_JoystickID *ids = SDL_GetGamepads(nullptr);
+                        if (ids && *ids) pad = SDL_OpenGamepad(*ids);
+                        SDL_free(ids);
+                    }
                     SDL_Event event;
                     while (SDL_PollEvent(&event)) {
                         if (event.type == SDL_EVENT_QUIT) return 0;
-                        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-                            event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH && !menu.host.presentedViewController)
-                            [menu launch];
+                        if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad && !SDL_GamepadConnected(pad)) {
+                            SDL_CloseGamepad(pad);
+                            pad = nullptr;
+                        }
+                        if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !menu.host.presentedViewController && !menu.busy) {
+                            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) [menu launch];
+                            if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT ||
+                                event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
+                                menu.region.selectedSegmentIndex = event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+                                [menu regionChanged];
+                            }
+                        }
                     }
                     if (SDL_GetTicks() >= next) { [menu updatePad]; next = SDL_GetTicks() + 750; }
                     SDL_Delay(10);
@@ -217,10 +266,12 @@ static int SDLCALL launch(int, char **) {
                 width = static_cast<int>(bounds.size.width);
                 height = static_cast<int>(bounds.size.height);
             }
+            if (pad) SDL_CloseGamepad(pad);
+            const BOOL pal = menu.region.selectedSegmentIndex == 1;
             [menu.panel removeFromSuperview];
             SDL_DestroyWindow(window);
             SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-            int result = runGame(width, height);
+            int result = runGame(pal, width, height);
             error = result ? @"Game stopped. See last-run.txt in Files." : nil;
         }
     }

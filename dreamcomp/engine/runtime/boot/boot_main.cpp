@@ -55,6 +55,9 @@
 #ifdef DREAM_WITH_RENDERER
 #include <thread>
 
+#ifdef DREAM_IOS_PANEL
+#include "mobile_input.h"
+#endif
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
@@ -618,6 +621,9 @@ struct Live {
     // lose them). Returns false when the user has closed the window.
     bool poll_input() {
         input_polled = true;
+#ifdef DREAM_IOS_PANEL
+        army::mobile::current = army::mobile::touch.poll();
+#endif
         return window_open = window.poll();
     }
 
@@ -832,8 +838,24 @@ struct Live {
     // produces the extremes it always did, because a digital source reads a full 1.0.
     void read_controls(dream::maple::ControllerState& pad, unsigned player = 0) const {
         using dream::render::PadControl;
+#ifdef DREAM_IOS_PANEL
+        using namespace army::mobile;
+        dream::render::GamepadSample virtual_pad;
+        if (player == 0 && current.active && !paused) {
+            virtual_pad = current.pad;
+            if (window.controller_map_player)
+                window.controller_map_player(0, current.pad, virtual_pad);
+        }
+        auto pad_value = [&](PadControl c) {
+            return std::max(window.pad_value(player, c), virtual_pad.controls[static_cast<unsigned>(c)]);
+        };
+        auto pad_held = [&](PadControl c) {
+            return window.pad_held(player, c) || virtual_pad.controls[static_cast<unsigned>(c)] > 0.5f;
+        };
+#else
         auto pad_held = [&](PadControl c) { return window.pad_held(player, c); };
         auto pad_value = [&](PadControl c) { return window.pad_value(player, c); };
+#endif
         std::uint16_t held = 0;
         if (pad_held(PadControl::Up))
             held |= dream::maple::kUp;
@@ -1797,6 +1819,7 @@ int main(int argc, char** argv) {
     static std::vector<std::string> ext_args;
     static std::vector<char*> ext_argv;
     if (!dream::host::extensions().empty()) {
+        ext_argv.clear();
         ext_args.assign(argv, argv + argc);
         for (auto* e : dream::host::extensions()) e->adjust_args(ext_args);
         for (auto& a : ext_args) ext_argv.push_back(a.data());
@@ -2573,6 +2596,13 @@ int main(int argc, char** argv) {
                 return false;
             };
             lp->window.controller_camera_player = [lp](unsigned player, float x, float y, bool active) {
+#ifdef DREAM_IOS_PANEL
+                const auto& touch = army::mobile::current;
+                if (!player && (touch.rx != 0 || touch.ry != 0)) {
+                    x = touch.rx; y = touch.ry; active = true;
+                }
+                active = active && !army::mobile::paused;
+#endif
                 active = active && !lp->menu.is_open() && !lp->overlay_open();
                 for (auto* e : dream::host::extensions())
                     e->on_controller_camera_player(player, active ? x : 0, active ? y : 0, active);
@@ -2711,6 +2741,16 @@ int main(int argc, char** argv) {
                 std::printf("paused by an extension at frame %llu\n",
                             static_cast<unsigned long long>(sys.spg.frames()));
                 while (ext_paused()) {
+#ifdef DREAM_IOS_PANEL
+                    if (army::mobile::paused) {
+                        // UIKit draws its own views above the last Vulkan image.
+                        // Keep pumping SDL lifecycle events without redrawing the scene.
+                        for (auto* e : dream::host::extensions()) e->on_paused_tick();
+                        if (!live->poll_input()) throw StopRun{"the window was closed"};
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                        continue;
+                    }
+#endif
                     for (auto* e : dream::host::extensions()) e->on_paused_tick();
                     if (!live->last_stream.empty()) {
                         const std::vector<std::uint32_t> stream = live->last_stream;

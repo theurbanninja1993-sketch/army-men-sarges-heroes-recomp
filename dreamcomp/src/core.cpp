@@ -301,8 +301,9 @@ public:
         }
         add_texture_flags(args, g_settings.file().parent_path());
         add_input_and_mod_flags(args, g_settings.file().parent_path());
-        // Expanded starts at 16:9 (the window opens at that shape) and then follows the window.
-        g_aspect_now = expanded_aspect() ? expanded_target(0.0f) : 4.0f / 3.0f;
+        // A mobile launcher may know the display shape before the game window opens.
+        const auto& initial = dream::host::host_controls().window_aspect;
+        g_aspect_now = expanded_aspect() ? expanded_target(initial ? initial() : 0.0f) : 4.0f / 3.0f;
         const float aspect = target_aspect();
         if (aspect > 4.0f / 3.0f + 0.01f && g_port->widescreen_anamorphic &&
             !has_flag(args, "--render-aspect")) {
@@ -857,6 +858,7 @@ dream::host::Register g_reg_core(g_core);
 }  // namespace
 
 const PortInfo* port() { return g_port; }
+void apply_mobile_settings() { g_core.apply_live(); }
 
 void set_port_version(const char* version) { port_version_ref() = version ? version : ""; }
 

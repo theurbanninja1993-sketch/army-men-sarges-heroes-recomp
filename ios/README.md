@@ -1,16 +1,41 @@
 # iOS prototype
 
 This experiment targets physical ARM64 devices running iOS or iPadOS 16 or
-later. It uses the USA game configuration, a CHD imported through Files, and
-a paired controller. The first run defaults to 1× resolution, 60 fps and
-modern controls. Use the controller's Select or Back button for settings.
-The VMU and last-run.txt are accessible in Files under On My iPad → Sarge’s
-Heroes. Back up the VMU before uninstalling the app.
+later. Import a USA or European CHD through Files. The launcher checks the
+boot file and the two additional European executables before replacing an
+import. Both regions can stay installed. Choose a region and tap Play or
+use D-pad left/right and the bottom face button on a paired controller.
+Europe is an English / 60 Hz preview. Confirm with A at the language screen.
+
+The first run defaults to 1× resolution, 60 fps and Modern controls. Expanded
+follows the landscape display from 4:3 through 16:9. Open the settings panel
+with the gear, Select/Back, Escape or F1. Start in gameplay still opens the
+game's own pause menu. The separate settings panel pauses the game.
+
+- Controls offers Classic or Modern, rumble, touch size and opacity. Auto
+  hides the touch pad while a controller is connected. Tap once to reveal
+  the gear when it fades. On supports touch and a controller together.
+  In Modern, moving sideways on the touch stick strafes. LT aims, RT fires,
+  RB quick zooms while aiming, and D-pad up/down adjusts scoped zoom.
+- Edit touch layout lets you drag the sticks, buttons, D-pad and gear.
+  Move toolbar changes its position. Reset affects just the current layout.
+  Classic and Modern each have a separate compact and wide layout. Tap
+  Done, then Apply & resume to keep changes. Cancel discards edits.
+- Graphics sets resolution (1× to 8×), aspect, HUD layout and sharp 2D.
+  Start at 1× on older hardware. Sound sets volume and soft clipping.
+  General changes frame rate and timing on the next game launch.
+- Use the shoulder buttons for tabs, the D-pad to move and adjust,
+  bottom/right face buttons to confirm/cancel and Start to apply.
+  Exit game asks for confirmation and returns to Play. Save in game first.
+
+Settings are shared. The USA card (vmu_a1.bin), European card (vmu_pal_a1.bin)
+and latest last-run.txt are accessible in Files under On My iPad → Sarge’s
+Heroes. Share log exports that log. Back up the cards before uninstalling.
 
 ## Hosted Mac
 
 The workflow on the ios-build-check branch builds the engine, UIKit launcher
-and six handwritten port hooks, plus two standalone toolchain checks. It
+and seven handwritten port hooks, plus two standalone toolchain checks. It
 downloads checksum-pinned SDL 3.4.18 sources and MoltenVK 1.4.2 for iOS.
 Xcode cross-compiles for ARM64. On Intel Macs the runner's NDK supplies
 glslc solely for compiling portable SPIR-V shaders. The job checks device
@@ -24,7 +49,9 @@ absolute output directory and run `bash ios/check.sh` to reproduce this step.
 
 Use the matching source revision, Python 3, CMake, Ninja, Clang and LLVM
 with the Mach-O linker. Put the original supported USA boot file in the
-ignored game/extracted/fs folder as described in BUILDING.md. Use a fresh
+ignored game/extracted/fs folder as described in BUILDING.md. The combined
+build also requires the PAL files named in game/armymensh_pal_*.toml,
+including the extracted transfer code. Use a fresh
 guest output directory when rebuilding. Run these commands at repository root,
 replacing RUN_ID with the successful workflow run number.
 
@@ -34,6 +61,9 @@ cmake -G Ninja -S dreamcomp/engine -B build-ios/host -DDREAM_BUILD_TESTS=OFF -DD
 cmake --build build-ios/host --target dream-translate --parallel 3
 mkdir -p build-ios/gen
 build-ios/host/translator/dream-translate game --config game/armymensh.toml --out-dir build-ios/gen
+for stage in probe en60 xfer; do
+  build-ios/host/translator/dream-translate game --config "game/armymensh_pal_${stage}.toml" --out-dir build-ios/gen --overlay-full --no-fold
+done
 python3 ios/guest.py build-ios/gen build-ios/guest
 python3 ios/package.py build-ios/runtime build-ios/guest build-ios/ArmyMen.ipa
 ```

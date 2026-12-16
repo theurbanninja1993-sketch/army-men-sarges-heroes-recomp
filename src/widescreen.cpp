@@ -26,6 +26,15 @@ std::unordered_map<float, float> written_aspect_origins;
 float traced_aspect = -1.0f;
 }
 
+void army_reset_cameras() {
+    target_aspect = original_aspect;
+    changed_aspect = false;
+    submitted_projection = 0;
+    camera_original_aspect.clear();
+    camera_written_aspect.clear();
+    written_aspect_origins.clear();
+}
+
 void army_set_aspect(dream::System& sys, float aspect) {
     const float next = std::clamp(aspect, original_aspect, 16.0f / 9.0f);
     if (next != target_aspect) {
