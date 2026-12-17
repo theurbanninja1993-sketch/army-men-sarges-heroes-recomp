@@ -8,6 +8,8 @@ with [Dreamcomp](https://github.com/danielgomesvieira2000/dreamcomp).
 
 **[Download v0.1.8](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/tag/v0.1.8)** for Windows, Linux, Android or iOS/iPadOS. Bring your own supported Dreamcast disc image. Mobile builds require a CHD. No game assets are included.
 
+**Installation** · [Windows](#windows) · [Linux](#linux) · [Android](#android) · [iPhone and iPad](#iphone-and-ipad)
+
 This release adds camera-relative 360° movement to Modern controls. Select **Settings → Controls → Modern** to try it. Classic controls remain available. The first public mobile builds have had limited device testing. Feedback with your device, region, level and log is welcome.
 
 ## European discs (English / 60 Hz)
@@ -59,18 +61,41 @@ testing or reporting an issue.
 
 ### Android
 
-Install the **Android-arm64.apk** on a 64-bit ARM device running Android 9 or newer with Vulkan 1.1. The release installs alongside the private prototype and uses its own storage. Keep the prototype if you need its saves.
+You need a **64-bit ARM device with Android 9 or newer and Vulkan 1.1**, plus your own [supported Dreamcast disc](#supported-discs) in `.chd` format.
+
+1. On your phone or handheld, [download the v0.1.8 Android APK](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/download/v0.1.8/army-men-sarges-heroes-recomp-v0.1.8-Android-arm64.apk).
+2. Open **Downloads** in your browser or file manager and tap the file ending in `Android-arm64.apk`.
+3. If Android asks for permission, tap **Settings**, enable **Allow from this source** for the app you opened the APK with, then go back. If needed, tap the APK again.
+4. Tap **Install**, then **Open**. Continue to [First launch on mobile](#first-launch-on-mobile).
+
+You can turn the permission back off under **Settings → Apps → Special app access → Install unknown apps**. Select the same browser or file manager. Menu names vary by device. See [Google’s installation guide](https://support.google.com/pixelphone/answer/7391672?hl=en).
+
+**Updating Android** · Open the newer release APK and choose **Update**. Keep the existing app installed. The public release installs alongside the private prototype, which keeps its own saves and imported discs.
 
 ### iPhone and iPad
 
-Download **iOS-arm64-unsigned.ipa** for an ARM64 iPhone or iPad running iOS or iPadOS 16 or newer. Sign and sideload it with your own Apple signing identity. The IPA requires signing before installation and renewal when your provisioning expires. To update, keep the same signing identity and app identifier. Back up both memory cards before reinstalling.
+You need an **iPhone or iPad running iOS or iPadOS 16 or newer**, a USB data cable, a computer and an Apple Account. The download is an **unsigned IPA**. Opening it in Files alone won’t install it. The steps below use **iLoader**, a third-party signing tool we tested on Linux with an iPad. A Mac is optional.
+
+1. On your **computer**, [download the v0.1.8 unsigned IPA](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/releases/download/v0.1.8/army-men-sarges-heroes-recomp-v0.1.8-iOS-arm64-unsigned.ipa). Leave the `.ipa` file intact.
+2. Install [iLoader from its official site](https://iloader.app/) or [its GitHub releases](https://github.com/nab138/iloader/releases). On Windows, install iTunes first. On Linux, make sure `usbmuxd` is installed. macOS includes the USB support.
+3. Unlock the device and connect it by USB. If prompted, tap **Trust** on the device and enter its passcode. Open iLoader and select your device under **Devices**. If it’s missing, reconnect it while unlocked and click **Refresh**.
+4. In iLoader, sign in with your Apple Account and complete two-factor authentication if prompted. Only use a signing tool you trust. Never share your password or verification code with the project.
+5. Under **Installers**, click **Import IPA**. Choose the file ending in `iOS-arm64-unsigned.ipa` and follow the prompts to sign and install it. You can skip the SideStore and LiveContainer options.
+6. On the device, go to **Settings → Privacy & Security → Developer Mode**. If it’s off, enable it, tap **Restart**, then unlock the device and confirm **Turn On**. The option may appear only after pairing or starting the installation. See [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/).
+7. Open **Sarge’s Heroes**. If you see **Untrusted Developer**, go to **Settings → General → VPN & Device Management**. Under **Developer App**, select the account you used to sign the game, tap **Trust** and follow the prompts. Reopen the game.
+
+**Renewing or updating iOS** · [Apple’s free Personal Team profiles expire after seven days](https://developer.apple.com/help/account/basics/about-your-developer-account). To renew, sign and install the same IPA again. For an update, use the newer IPA. Use the same Apple Account and app identifier each time, and install over the existing app. If asked to delete the app or revoke a certificate, pause and check what would be affected.
+
+**Back up iOS saves** · In **Files → Browse → On My iPhone** or **On My iPad**, open **Sarge’s Heroes**. Copy `vmu_a1.bin` (USA) and `vmu_pal_a1.bin` (Europe), if present, to a folder outside the app before reinstalling.
 
 ### First launch on mobile
 
-1. Choose **Import CHD** and select your own supported CHD in the file picker. The app stores a local copy. Leave room for another copy when replacing it.
-2. Choose USA or Europe, tap **Play** and start at 1×. Increase resolution if performance allows.
-3. Tap the gear or press Select to open settings. Tap the screen once if the gear is hidden. Touch controls default to Classic. Choose **Edit touch layout** to reposition controls, then **Done** and **Apply & resume**.
-4. Save in game before exiting. USA and Europe use separate memory cards. Uninstalling can remove local saves and imported discs.
+1. Make your own **Dreamcast CHD** available on the device, for example in **Downloads** on Android or **Files** on iOS. The app stores a local copy, so leave enough free space for a second copy.
+2. Open **Sarge’s Heroes**, tap **Import CHD** and select the `.chd` file. Wait for verification to finish. You can import both supported regions one at a time.
+3. Choose **USA** or **Europe** and tap **Play**. If Play is disabled, check that the selected region has a verified import. For Europe, press **A** at the language screen. The game runs in English at 60 Hz.
+4. Start at **1×** resolution. Tap the gear or press **Select** to open settings. Tap the screen once if the gear is hidden. Touch controls default to **Classic**. To move buttons, choose **Controls → Edit touch layout**, then **Done → Apply & resume**.
+
+Save in game before exiting. USA and Europe use separate memory cards. Uninstalling the app can remove saves and imported discs.
 
 See the [Android guide](android/README.md) and [iOS guide](https://github.com/theurbanninja1993-sketch/army-men-sarges-heroes-recomp/blob/5ff3071315b07b7343f90e6e6a6c2f9deae9c0dc/ios/README.md) for controls, settings and logs.
 
